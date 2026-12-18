@@ -650,7 +650,7 @@ function StrmContent() {
         }
         deleting={b.deleting}
         onCancel={b.cancelDelete}
-        onConfirm={() => void b.confirmDelete()}
+        onConfirm={(deleteCloud) => void b.confirmDelete(deleteCloud)}
       />
 
       <StrmFileSheet

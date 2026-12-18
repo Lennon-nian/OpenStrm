@@ -413,7 +413,7 @@ export function useStrmBrowser() {
 
   const cancelDelete = useCallback(() => settle(null), [settle]);
 
-  const confirmDelete = useCallback(async () => {
+  const confirmDelete = useCallback(async (deleteCloud = false) => {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
@@ -427,7 +427,7 @@ export function useStrmBrowser() {
           const batch = paths.slice(i, i + DELETE_CHUNK);
           if (broke === null) {
             try {
-              const part = await api.strm.remove(id, batch);
+              const part = await api.strm.remove(id, batch, deleteCloud);
               res.deleted += part.deleted;
               res.failed.push(...part.failed);
               const bad = new Set(part.failed.map((f) => f.path));

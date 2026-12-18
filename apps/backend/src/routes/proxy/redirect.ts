@@ -370,6 +370,19 @@ async function redirectWithLookup(
       return toEmby(request, reply);
     }
 
+    // [自定义] WebDAV 本机直连 302：播放器读到的是 127.0.0.1:63334 这类本机地址，
+    // 由播放器自己解析成它所在设备，经本机 Zwind/alist 取流，实现局域网秒开。
+    // 只对白名单前缀直通，其余路径一律走原解析逻辑；首次解析的 target 会进缓存，后续分片沿用。
+    const WEBDAV_DIRECT_PREFIXES = ["http://127.0.0.1:63334/", "http://100.68.117.99:63334/"];
+    const itemPath: string = item.path;
+    if (WEBDAV_DIRECT_PREFIXES.some((p) => itemPath.startsWith(p))) {
+      const direct = safeLocation(itemPath);
+      linkCache.set(cacheKey, direct);
+      request.log.info({ itemId, path: itemPath, via: "webdav-direct" }, "WebDAV 白名单命中，302 直通本机地址");
+      reply.header("server-timing", serverTiming({ webdav: "hit", total: ms(started) }));
+      return reply.redirect(direct, 302);
+    }
+
     const resolved = await resolveLink(item.path, userAgent);
     if (!resolved.ok) {
       // not-mounted 是正常情况：本地文件本来就该回源，不值得记 warn

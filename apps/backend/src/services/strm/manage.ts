@@ -47,6 +47,7 @@ import { writeStrm } from "../download/rate-limited.js";
 import { scheduleEmbyRefresh } from "../media-server.js";
 import { isTaskRunning } from "../task/registry.js";
 import { RemoteDirNotFoundError, type DriveProvider } from "../drive/types.js";
+import { providerForTask } from "../drive/registry.js";
 import { episodeKey, inspectStrm, isForeignStrm, showDirOf, type StrmInspection } from "./inspect.js";
 import { decodeSegments, extOf, extSet, stripStrmExt, toStrmPath } from "./naming.js";
 import { hasReleaseNoise } from "../organize/parse-name.js";
@@ -560,11 +561,59 @@ export async function scan(task: TaskDefinition, rel: string): Promise<StrmScanR
 
 /* ------------------------------- 删除 ------------------------------- */
 
-export async function deletePaths(task: TaskDefinition, rels: string[]): Promise<StrmDeleteResult> {
+/**
+ * [自定义] 删除 strm 时连带删除云盘里的视频原文件。
+ * 把 (task, rel) 映射到网盘绝对路径：文件读 strm 内容取 remote，目录则遍历其下所有 strm。
+ * 映射不出来 / 指向别人任务的跳过，不替用户做主。返回的都是网盘文件（非目录）路径。
+ */
+async function collectRemoteFilesForDelete(task: TaskDefinition, rel: string, siblings: TaskDefinition[]): Promise<string[]> {
+  const mp = await resolveManagedPath(task, rel, { mustExist: true });
+  const files: string[] = [];
+  const addFromStrm = async (r: string) => {
+    try {
+      const content = await readTextCapped((await resolveManagedPath(task, r, { mustExist: true })).full, STRM_LIMITS.MAX_STRM_BYTES);
+      if (content === null) return;
+      const trimmed = content.trim();
+      if (isForeignStrm(trimmed, task, siblings)) return;
+      const i = inspectStrm(task, r, trimmed);
+      // 与 mediaOf 同一口径：内容对的 / 只换过前缀的用应有路径，否则用解析出的实际路径
+      let remote = i.matches || i.reason === "prefix-mismatch" ? i.expectedRemote : i.actualRemote;
+      if (!remote) return;
+      if (task.enablePathEncoding && remote !== i.expectedRemote) remote = decodeSegments(remote);
+      const rawOrigin = task.originPath.replace(/^\/+|\/+$/g, "");
+      const rr = remote === rawOrigin ? "" : remote.startsWith(`${rawOrigin}/`) ? remote.slice(rawOrigin.length + 1) : null;
+      if (rr === null) remote = `/${remote.split("/").filter(Boolean).join("/")}`;
+      else {
+        const origin = normalizePath(task.originPath);
+        remote = rr ? `${origin === "/" ? "" : origin}/${rr.replace(/^\/+/, "")}` : origin;
+      }
+      files.push(remote);
+    } catch {
+      // 单个 strm 读不出来不影响其它项，跳过
+    }
+  };
+
+  const st = await fsp.lstat(mp.full);
+  if (st.isDirectory()) {
+    const foreign = nestedForeignRoots(task, siblings);
+    for await (const e of walkTree(mp.full, { skipDir: skipDirOf(foreignUnder(foreign, mp.rel)) })) {
+      if (e.isDir || extOf(e.name) !== ".strm") continue;
+      await addFromStrm(mp.rel ? `${mp.rel}/${e.rel}` : e.rel);
+    }
+  } else if (extOf(mp.rel) === ".strm") {
+    await addFromStrm(mp.rel);
+  }
+  return [...new Set(files)];
+}
+
+export async function deletePaths(task: TaskDefinition, rels: string[], deleteCloud = false): Promise<StrmDeleteResult> {
   if (rels.length > STRM_LIMITS.DELETE_MAX) throw new HttpError(400, `一次最多删除 ${STRM_LIMITS.DELETE_MAX} 项`);
   return guarded(task.id, async () => {
-    const roots = foreignRootsOf(task, listTasks());
+    const tasks = listTasks();
+    const roots = foreignRootsOf(task, tasks);
     const result: StrmDeleteResult = { deleted: 0, failed: [] };
+    // [自定义] 勾选删云盘时才取 provider；需要写能力，不支持的账号会在这里报错
+    const provider = deleteCloud ? providerForTask(task, "write") : null;
     for (const r of rels) {
       try {
         const mp = await resolveManagedPath(task, r);
@@ -576,6 +625,29 @@ export async function deletePaths(task: TaskDefinition, rels: string[]): Promise
         } catch {
           throw new HttpError(404, "不存在");
         }
+        // [自定义] 先删云盘原文件：任何一项失败就整项失败、本地 strm 不动，避免 strm 没了云盘还在
+        if (provider) {
+          const remotes = await collectRemoteFilesForDelete(task, mp.rel, tasks);
+          for (const remote of remotes) {
+            const node = await provider.resolvePath(remote);
+            // 解析不到 = 网盘上已经没有这个文件。典型场景：同一个网盘视频被整理成两个 strm，
+            // 删第一个时已经把网盘文件删了，删第二个时这里就是 null——当作成功跳过，让第二个 strm 也删掉
+            if (!node) {
+              log.info(`云盘已无此文件，跳过云盘删除 ← ${task.account} ${remote}`);
+              continue;
+            }
+            try {
+              await provider.write!.remove({ id: node.id, path: remote, isDir: false });
+            } catch (err) {
+              // 删除报错后再解析一次：若已不存在（另一条 strm / 并发已删 / 缓存里的旧节点），当成功处理；
+              // 仍在才是真失败，整项回滚——绝不因为"以为删了"而留下死链 strm 或漏删云盘文件
+              const still = await provider.resolvePath(remote).catch(() => null);
+              if (still) throw err;
+              log.info(`云盘删除报错但文件已不存在，视为成功 ← ${task.account} ${remote}`);
+            }
+          }
+          if (remotes.length > 0) log.info(`已处理云盘原文件 ${remotes.length} 个 ← ${task.account} ${mp.rel}`);
+        }
         // 不跟随符号链接：删链接只删链接本身。删完不清父目录——用户正在浏览的目录不该凭空消失
         await fsp.rm(mp.full, { recursive: true, force: true });
         result.deleted++;
@@ -583,7 +655,7 @@ export async function deletePaths(task: TaskDefinition, rels: string[]): Promise
         result.failed.push({ path: r, message: errMsg(err) });
       }
     }
-    log.info(`删除 ${result.deleted} 项（失败 ${result.failed.length}）← 任务 ${task.id}`);
+    log.info(`删除 ${result.deleted} 项（失败 ${result.failed.length}）← 任务 ${task.id}${deleteCloud ? "（含云盘原文件）" : ""}`);
     if (result.deleted > 0) scheduleEmbyRefresh();
     return result;
   });

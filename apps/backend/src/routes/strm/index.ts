@@ -30,7 +30,7 @@ const searchQuery = z.object({
   q: z.string().trim().min(1, "q is required").max(200),
   limit: z.coerce.number().int().min(1).max(STRM_LIMITS.SEARCH_MAX).default(STRM_LIMITS.SEARCH_DEFAULT),
 });
-const deleteBody = z.object({ taskId, paths: z.array(z.string().min(1)).min(1, "paths is required").max(STRM_LIMITS.DELETE_MAX) });
+const deleteBody = z.object({ taskId, paths: z.array(z.string().min(1)).min(1, "paths is required").max(STRM_LIMITS.DELETE_MAX), deleteCloud: z.boolean().optional().default(false) });
 const mediaBody = z.object({ taskId, paths: z.array(z.string().min(1)).min(1, "paths is required").max(STRM_LIMITS.MEDIA_MAX) });
 const scanBody = z.object({ taskId, path: optionalPath });
 const rewriteBody = z.object({ taskId, path: optionalPath, dryRun: z.boolean().default(false) });
@@ -104,7 +104,7 @@ export default async function (fastify: FastifyInstance) {
 
   fastify.post("/api/strm/delete", agent("danger"), async (request) => {
     const body = parse(deleteBody, request.body);
-    return deletePaths(loadTask(body.taskId), body.paths);
+    return deletePaths(loadTask(body.taskId), body.paths, body.deleteCloud);
   });
 
   /** 整棵扫一遍要读每个 strm，大库要一两分钟 */

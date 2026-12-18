@@ -1029,8 +1029,8 @@ export const api = {
     /** 整个目录递归找名字，大库要一会 */
     search: (taskId: string, q: string) =>
       data(axiosInstance.get<StrmSearchResult>("/api/strm/search", { params: { taskId, q }, timeout: 60_000 })),
-    remove: (taskId: string, paths: string[]) =>
-      data(axiosInstance.post<StrmDeleteResult>("/api/strm/delete", { taskId, paths }, { timeout: 120_000 })),
+    remove: (taskId: string, paths: string[], deleteCloud = false) =>
+      data(axiosInstance.post<StrmDeleteResult>("/api/strm/delete", { taskId, paths, deleteCloud }, { timeout: 120_000 })),
     /** 扫描一个目录（"" 是整个任务），大目录要一两分钟 */
     scan: (taskId: string, path = "") =>
       data(axiosInstance.post<StrmScanResult>("/api/strm/scan", { taskId, path }, { timeout: 120_000 })),
