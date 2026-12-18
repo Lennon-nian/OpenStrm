@@ -597,6 +597,18 @@ export interface OfflineDownPath {
   name: string;
   selected: boolean;
 }
+export interface OfflineTorrentResult {
+  name: string;
+  /** 40 位十六进制 v1 info hash */
+  infoHash: string;
+  magnet: string;
+  /** 字节 */
+  size: number;
+  fileCount: number;
+  trackerCount: number;
+  /** PT 私有种子：tracker 里可能带着 passkey，会随磁力一起交给 115 */
+  private: boolean;
+}
 
 /* ------------------------------- 分享追更 ------------------------------- */
 
@@ -1005,6 +1017,9 @@ export const api = {
       data(axiosInstance.post<{ success: true }>("/api/115/offline/restart", body)),
     downPaths: (account?: string) =>
       data(axiosInstance.get<{ dirs: OfflineDownPath[] }>("/api/115/offline/downpath", { params: { account } })),
+    /** 上传的 .torrent 解析成磁力链接（只读，不碰 115）；data 是种子文件的标准 base64 */
+    parseTorrent: (input: { filename?: string; data: string }) =>
+      data(axiosInstance.post<OfflineTorrentResult>("/api/115/offline/torrent", input, { timeout: 60_000 })),
   },
 
   /** 复制到 OpenList 的队列：登记是各个来源自己做的，这里只看进度、重试、不跟了 */

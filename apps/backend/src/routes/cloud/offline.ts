@@ -10,6 +10,7 @@ import {
 } from "../../services/offline/service.js";
 import type { OfflineClearFlag } from "../../services/cloud-115/offline.js";
 import { requireAgentScope } from "../../services/agent/access.js";
+import { torrentToMagnet } from "../../services/cloud-115/torrent.js";
 import { parse } from "../../lib/validate.js";
 import { cidSchema } from "../../schemas/entities.js";
 
@@ -37,6 +38,12 @@ const removeSchema = z.object({
 const clearSchema = z.object({ account: z.string().optional(), flag: z.number().int().min(0).max(5) });
 
 const restartSchema = z.object({ account: z.string().optional(), infoHash: z.string().min(1) });
+
+/** .torrent 上传：正文是 base64（种子一般几十 KB，限制解码后 4 MB） */
+const torrentSchema = z.object({
+  filename: z.string().max(300).optional(),
+  data: z.string().min(1, "缺少种子文件内容").max(6_000_000, "种子文件太大（最多 4 MB）"),
+});
 
 /**
  * 115 云下载（离线下载）。所有接口都可带 account 指定 115 账号，不带取第一个；
@@ -78,5 +85,14 @@ export default async function (fastify: FastifyInstance) {
   fastify.get("/api/115/offline/downpath", { preHandler: [fastify.authenticate] }, async (request) => {
     const { account } = parse(accountQuerySchema, request.query, "query");
     return { dirs: await getOfflineDownPaths(account) };
+  });
+
+  /**
+   * 上传的 .torrent → 磁力链接（只读解析，不碰 115）。
+   * 加任务对话框拿它把种子填进上面的链接文本框，提交仍走 POST /api/115/offline。
+   */
+  fastify.post("/api/115/offline/torrent", { preHandler: [fastify.authenticate], bodyLimit: 6 * 1024 * 1024 }, async (request) => {
+    const body = parse(torrentSchema, request.body);
+    return torrentToMagnet(body.data, body.filename ?? "");
   });
 }

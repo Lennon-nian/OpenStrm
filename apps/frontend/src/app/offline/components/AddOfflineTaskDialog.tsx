@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   Dialog,
   DialogContent,
@@ -19,12 +19,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ChevronRight, FolderOpen, Loader2 } from "lucide-react";
+import { ChevronRight, FolderOpen, Loader2, Upload } from "lucide-react";
 import { toast } from "sonner";
-import { api, type DirectoryNode, type OfflineAddResult, type TaskRow } from "@/lib/api";
+import { api, type DirectoryNode, type OfflineAddResult, type OfflineTorrentResult, type TaskRow } from "@/lib/api";
 import { apiErrorBody, apiErrorMessage } from "@/lib/axios";
 import { DirectoryPickerDialog } from "@/components/DirectoryPickerDialog";
-import { splitOfflineLinks } from "@/lib/offline";
+import {
+  appendOfflineLinks,
+  fileToBase64,
+  isTorrentFile,
+  MAX_TORRENT_UPLOAD_BYTES,
+  splitOfflineLinks,
+  splitOfflineText,
+} from "@/lib/offline";
 import { layerAccountStatus } from "@/lib/mount-layer";
 import { copyLayer, normTargetDir } from "@/lib/openlist-copy";
 
@@ -56,6 +63,8 @@ export function AddOfflineTaskDialog({ open, onOpenChange, account: defaultAccou
   const [picked, setPicked] = useState<string | null>(null);
   const account = picked ?? defaultAccount;
   const [urls, setUrls] = useState("");
+  /** 和 urls 同步的引用：异步解析完种子回来时要基于最新文本追加，不能拿开始解析那一刻的闭包 */
+  const urlsRef = useRef("");
   const [mode, setMode] = useState<Mode>("task");
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [tasksLoading, setTasksLoading] = useState(false);
@@ -79,17 +88,39 @@ export function AddOfflineTaskDialog({ open, onOpenChange, account: defaultAccou
   const [copySegments, setCopySegments] = useState<string[]>([]);
   const [copySubdirs, setCopySubdirs] = useState<DirectoryNode[]>([]);
   const [copySubdirLoading, setCopySubdirLoading] = useState(false);
+  /** 正在解析上传 / 拖入的种子文件 */
+  const [parsingTorrents, setParsingTorrents] = useState(false);
+  /** 有文件拖到对话框上方时高亮上传区 */
+  const [torrentDragActive, setTorrentDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const dragDepth = useRef(0);
 
   // 每次打开，链接回到预填的（没有就清空）；关上时忘掉框里另选的账号
   useEffect(() => {
     if (!open) {
       setPicked(null);
+      setTorrentDragActive(false);
+      dragDepth.current = 0;
       return;
     }
-    setUrls(splitOfflineLinks(initialUrls ?? ""));
+    const next = splitOfflineLinks(initialUrls ?? "");
+    urlsRef.current = next;
+    setUrls(next);
     setResults(null);
     setInvalid([]);
   }, [open, initialUrls]);
+
+  const updateUrls = (next: string) => {
+    urlsRef.current = next;
+    setUrls(next);
+  };
+
+  /** 把链接追加到文本框，返回这次真正新增 / 重复的条数（按当前最新文本算） */
+  const appendLinks = (links: string[]) => {
+    const res = appendOfflineLinks(urlsRef.current, links);
+    if (res.added > 0) updateUrls(res.text);
+    return res;
+  };
 
   // 打开、换账号时目标目录那一块从头来：回到任务目录，重新拉这个账号的任务和 115 的默认目录。
   // 上一个账号的任务先清掉：新列表回来之前（或者读失败了）不能还挂着、还能选；上一个账号的失败清单也清掉，
@@ -212,7 +243,114 @@ export function AddOfflineTaskDialog({ open, onOpenChange, account: defaultAccou
     .map((s) => s.trim())
     .filter(Boolean).length;
 
+  const MAX_TORRENT_MB = Math.round(MAX_TORRENT_UPLOAD_BYTES / 1024 / 1024);
+
+  /** 上传 / 拖入的 .torrent：逐个交给后端解析成磁力，追加进上面的文本框（还没提交给 115，可再改） */
+  const addTorrentFiles = async (files: File[]) => {
+    if (!open || submitting || parsingTorrents || files.length === 0) return;
+    const seeds = files.filter(isTorrentFile);
+    const rejected = files.filter((f) => !isTorrentFile(f));
+    if (rejected.length > 0)
+      toast.error(`只能上传 .torrent 种子文件，已忽略：${rejected.map((f) => f.name).join("、")}`);
+    if (seeds.length === 0) return;
+
+    setParsingTorrents(true);
+    const parsed: OfflineTorrentResult[] = [];
+    for (const file of seeds) {
+      if (file.size === 0) {
+        toast.error(`「${file.name}」是空文件`);
+        continue;
+      }
+      if (file.size > MAX_TORRENT_UPLOAD_BYTES) {
+        toast.error(`「${file.name}」太大（最多 ${MAX_TORRENT_MB} MB）`);
+        continue;
+      }
+      try {
+        const data = await fileToBase64(file);
+        parsed.push(await api.offline.parseTorrent({ filename: file.name, data }));
+      } catch (err) {
+        toast.error(`「${file.name}」解析失败：${apiErrorMessage(err, "不是有效的种子文件")}`);
+      }
+    }
+    setParsingTorrents(false);
+    if (parsed.length === 0) return;
+
+    const res = appendLinks(parsed.map((r) => r.magnet));
+    if (res.added === 0) {
+      toast.info("种子对应的磁力链接已经在列表里了");
+    } else if (parsed.length === 1 && res.added === 1) {
+      const r = parsed[0];
+      const trackerHint = r.trackerCount > 0 ? `（含 ${r.trackerCount} 个 tracker）` : "（种子里没有 tracker，将走 DHT）";
+      toast.success(`已解析种子「${r.name}」${trackerHint}`);
+    } else {
+      toast.success(`已从 ${parsed.length} 个种子添加 ${res.added} 条磁力链接${res.duplicates > 0 ? `，${res.duplicates} 条已在列表里` : ""}`);
+    }
+    const privateCount = parsed.filter((r) => r.private).length;
+    if (privateCount > 0)
+      toast.warning(`有 ${privateCount} 个私有种子：tracker 里的 passkey 会随磁力交给 115，介意的话贴之前删掉 tr= 参数`);
+  };
+
+  /** 文件拖到对话框任意位置都算：拖拽层计数管住进出子元素时反复触发 */
+  const hasDraggedFiles = (e: DragEvent<HTMLElement>) => Array.from(e.dataTransfer.types).includes("Files");
+
+  const handleDialogDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepth.current += 1;
+    setTorrentDragActive(true);
+  };
+
+  const handleDialogDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDialogDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e) && dragDepth.current === 0) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setTorrentDragActive(false);
+  };
+
+  const handleDialogDrop = (e: DragEvent<HTMLDivElement>) => {
+    const files = Array.from(e.dataTransfer.files ?? []);
+    // 拖的是文字（选中文字 / 页面里的链接）：留给文本框按默认方式处理
+    if (files.length === 0) return;
+    e.preventDefault();
+    dragDepth.current = 0;
+    setTorrentDragActive(false);
+    void addTorrentFiles(files);
+  };
+
+  const handleTorrentDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepth.current = 0;
+    setTorrentDragActive(false);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length > 0) {
+      void addTorrentFiles(files);
+      return;
+    }
+    // 直接把磁力链接 / 网址拖到框里也收：走和粘贴一样的拆链接规则
+    const text = e.dataTransfer.getData("text/plain") || e.dataTransfer.getData("text/uri-list");
+    const links = splitOfflineText(text).links;
+    if (links.length === 0) {
+      toast.error("没有识别到 .torrent 种子文件或链接");
+      return;
+    }
+    const res = appendLinks(links);
+    if (res.added > 0) toast.success(`已追加 ${res.added} 条链接`);
+    else toast.info("拖入的链接已经在列表里了");
+  };
+
+  const openTorrentPicker = () => {
+    if (submitting || parsingTorrents) return;
+    fileInputRef.current?.click();
+  };
+
   const submit = async () => {
+    if (parsingTorrents) return;
     if (lineCount === 0) {
       toast.error("请先粘贴链接");
       return;
@@ -273,7 +411,13 @@ export function AddOfflineTaskDialog({ open, onOpenChange, account: defaultAccou
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] flex-col">
+      <DialogContent
+        className="flex max-h-[85vh] flex-col"
+        onDragEnter={handleDialogDragEnter}
+        onDragOver={handleDialogDragOver}
+        onDragLeave={handleDialogDragLeave}
+        onDrop={handleDialogDrop}
+      >
         <DialogHeader>
           <DialogTitle>添加云下载</DialogTitle>
           <DialogDescription>
@@ -306,7 +450,7 @@ export function AddOfflineTaskDialog({ open, onOpenChange, account: defaultAccou
             <label className="text-sm font-medium">链接（每行一条）</label>
             <Textarea
               value={urls}
-              onChange={(e) => setUrls(e.target.value)}
+              onChange={(e) => updateUrls(e.target.value)}
               rows={5}
               placeholder={"magnet:?xt=urn:btih:...\ned2k://|file|...|/\nhttps://example.com/file.mkv"}
               className="font-mono text-xs"
@@ -314,6 +458,55 @@ export function AddOfflineTaskDialog({ open, onOpenChange, account: defaultAccou
             <p className="text-xs text-muted-foreground">
               支持磁力、ed2k、http(s)、ftp；直接贴 40 位 info hash 也行。当前 {lineCount} 条。
             </p>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".torrent,application/x-bittorrent"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                e.target.value = "";
+                void addTorrentFiles(files);
+              }}
+            />
+            <div
+              role="button"
+              tabIndex={0}
+              aria-disabled={submitting || parsingTorrents}
+              onClick={openTorrentPicker}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  openTorrentPicker();
+                }
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = "copy";
+                setTorrentDragActive(true);
+              }}
+              onDragLeave={(e) => e.stopPropagation()}
+              onDrop={handleTorrentDrop}
+              className={`flex flex-col items-center gap-1 rounded-md border border-dashed px-3 py-2.5 text-center text-xs transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
+                torrentDragActive
+                  ? "border-brand bg-brand/10 text-foreground"
+                  : "border-border text-muted-foreground hover:border-brand/40 hover:text-foreground"
+              } ${submitting || parsingTorrents ? "cursor-default opacity-70" : "cursor-pointer"}`}
+            >
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                {parsingTorrents ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                {torrentDragActive
+                  ? "松开即可解析种子 / 链接"
+                  : parsingTorrents
+                    ? "正在解析种子…"
+                    : "拖拽 .torrent 种子文件到这里，或点击上传（支持多选）"}
+              </span>
+              <span className="text-[11px] text-muted-foreground">
+                解析成磁力链接后自动填入上方，提交前还能再改；单个种子最大 {MAX_TORRENT_MB} MB
+              </span>
+            </div>
           </div>
 
           <div className="space-y-2">
@@ -593,7 +786,7 @@ export function AddOfflineTaskDialog({ open, onOpenChange, account: defaultAccou
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
             取消
           </Button>
-          <Button onClick={submit} disabled={submitting || tasksLoading || lineCount === 0 || (mode === "task" && !selectedTask)}>
+          <Button onClick={submit} disabled={submitting || parsingTorrents || tasksLoading || lineCount === 0 || (mode === "task" && !selectedTask)}>
             {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
             添加
           </Button>

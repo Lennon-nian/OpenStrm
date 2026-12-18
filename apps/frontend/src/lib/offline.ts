@@ -123,3 +123,52 @@ export function takeOfflineHandoff(): string {
     return "";
   }
 }
+
+/* ---- 上传 .torrent 种子 ---- */
+
+/** 和后端（services/cloud-115/torrent.ts 的 MAX_TORRENT_BYTES）同一个数 */
+export const MAX_TORRENT_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+/** 只认 .torrent：扩展名为主（有的系统给不出 MIME），application/x-bittorrent 也收 */
+export function isTorrentFile(file: { name: string; type?: string }): boolean {
+  return /\.torrent$/i.test(file.name.trim()) || (file.type ?? "").toLowerCase() === "application/x-bittorrent";
+}
+
+/** 种子文件 → 标准 base64（上传给解析接口）；分块转，别把大数组一次铺给 fromCharCode */
+export async function fileToBase64(file: Blob): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk)
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+
+export interface AppendOfflineLinksResult {
+  text: string;
+  added: number;
+  duplicates: number;
+}
+
+/**
+ * 把新解析出的磁力 / 拖入的链接追加到文本框：去掉首尾空白和空行，已在列表里的不重复加。
+ * 只合并完全相同的整行；磁力按 info hash 去重会误伤不同的 tracker 组合，这里不做。
+ */
+export function appendOfflineLinks(current: string, links: string[]): AppendOfflineLinksResult {
+  const lines = current.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const seen = new Set(lines);
+  let added = 0;
+  let duplicates = 0;
+  for (const raw of links) {
+    const link = raw.trim();
+    if (!link) continue;
+    if (seen.has(link)) {
+      duplicates++;
+      continue;
+    }
+    seen.add(link);
+    lines.push(link);
+    added++;
+  }
+  return { text: lines.join("\n"), added, duplicates };
+}

@@ -283,6 +283,34 @@ test("GET /api/115/offline/downpath：默认目录列表", async () => {
   });
 });
 
+test("POST /api/115/offline/torrent：上传的种子解析成磁力；未登录 401；坏种子 400；不碰 115", async () => {
+  const data = "ZDg6YW5ub3VuY2UyNDp1ZHA6Ly90LmV4YW1wbGUuY29tOjgwL2E0OmluZm9kNjpsZW5ndGhpNDJlNDpuYW1lNTp4Lm1rdjEyOnBpZWNlIGxlbmd0aGkxNjM4NGU2OnBpZWNlczIwOmFhYWFhYWFhYWFhYWFhYWFhYWFhZWU=";
+  const res = await call("POST", "/api/115/offline/torrent", { filename: "x.torrent", data });
+  assert.equal(res.statusCode, 200, res.body);
+  const body = res.json();
+  assert.equal(body.infoHash, "688a22d21e397215847f4c3dff3fbaad78c7db1c");
+  assert.equal(body.name, "x.mkv");
+  assert.equal(body.size, 42);
+  assert.equal(body.fileCount, 1);
+  assert.equal(body.trackerCount, 1);
+  assert.equal(body.private, false);
+  assert.equal(
+    body.magnet,
+    `magnet:?xt=urn:btih:688a22d21e397215847f4c3dff3fbaad78c7db1c&dn=x.mkv&tr=${encodeURIComponent("udp://t.example.com:80/a")}`,
+  );
+  assert.equal(calls.length, 0);
+
+  const unauth = await app.inject({ method: "POST", url: "/api/115/offline/torrent", payload: { data } });
+  assert.equal(unauth.statusCode, 401);
+
+  const bad = await call("POST", "/api/115/offline/torrent", { data: "aGVsbG8=" });
+  assert.equal(bad.statusCode, 400);
+  assert.equal(bad.json().code, "INVALID_TORRENT");
+
+  const missing = await call("POST", "/api/115/offline/torrent", {});
+  assert.equal(missing.statusCode, 400);
+});
+
 // 不回 502：Cloudflare 会把源站的 502 / 504 换成它自己的错误页，原话就丢了（lib/http-error.ts）
 test("115 出错要说出来：405 风控 → 500 + upstreamStatus；普通错误 → 500 原话；state=false → 500 带 115 的说法", async () => {
   behavior.throwOnWeb = new Cloud115Error(405, { state: false, error: "您的访问被阻断" }, "https://lixian.115.com/web/lixian/");
