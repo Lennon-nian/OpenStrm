@@ -3,7 +3,7 @@
  * 文件名是上传者写的，实测是读文件头 / Emby 分析出来的：对不上的地方（假 4K、x265 写成 x264）提示出来，
  * 命名模板仍按文件名优先（见 .claude/plans/media-flags.md 的「不做」）。
  */
-import type { MediaBrief, MediaConflict, MediaProbeTags, MediaValueCount, OrganizeUnitMedia } from "@openstrm/shared";
+import type { MediaBrief, MediaConflict, MediaProbeTags, MediaValueCount, OrganizeMediaType, OrganizeUnitMedia } from "@openstrm/shared";
 import type { ParsedTags } from "./parse-name.js";
 import { templateVarNames } from "./template.js";
 import type { Unit, UnitFile } from "./units.js";
@@ -95,6 +95,13 @@ const PROBE_VARS: Array<keyof MediaProbeTags> = ["resolution", "videoCodec", "au
 export function probeVarsOf(org: { templates: { movie: string; tv: string } }): Array<keyof MediaProbeTags> {
   const names = new Set([...templateVarNames(org.templates.movie), ...templateVarNames(org.templates.tv)]);
   return PROBE_VARS.filter((v) => names.has(v));
+}
+
+/** 实际类型确定后，只按这一类作品自己的模板算探测变量；没识别出来（类型未知）才退回两个模板的并集 */
+export function probeVarsFor(org: { templates: { movie: string; tv: string } }, kind: OrganizeMediaType | "unknown"): Array<keyof MediaProbeTags> {
+  if (kind === "movie") return probeVarsOf({ templates: { movie: org.templates.movie, tv: "" } });
+  if (kind === "tv") return probeVarsOf({ templates: { movie: "", tv: org.templates.tv } });
+  return probeVarsOf(org);
 }
 
 /** 文件名里缺模板要用的标签、探测结果里也没有 */

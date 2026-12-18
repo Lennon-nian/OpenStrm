@@ -26,7 +26,7 @@ import { duplicatePathFor, isStagingDir } from "../strm/staging.js";
 import { type UnitPlanInput, finalizeItems, planUnit, type EpisodeFill, type PlannedItem, type ScopeRoot, type UnitPlan, missingEpisodes } from "./plan.js";
 import { indexLocalStrm, mapLocalStrm, planLocalUnit, toSyntheticUnit } from "./local-naming.js";
 import { cachedProbes, mediaBrief, probeDriveFile, probeSummary, probeTags, type ProbeTarget } from "../media/probe.js";
-import { lacksProbeTags, mediaConflicts, probeVarsOf } from "./media-info.js";
+import { lacksProbeTags, mediaConflicts, probeVarsFor } from "./media-info.js";
 import { isTaskRunning } from "../task/registry.js";
 import { parseRules } from "./rules.js";
 import { resolveOrganizeSettings } from "./settings.js";
@@ -549,11 +549,11 @@ async function preview(job: Job, runId: string, opts: { refreshTmdb: boolean }):
 
   const state = newPlanState({ task, settings, org, run, walked, provider, units });
   attachProbes(state, provider.account.name);
-  if (org.probe === "missing") await autoProbe(job, state, provider, signal);
   const library = listLibraryEntries();
   const hints = getRunHints(runId);
   const rows: OrganizeUnit[] = [];
   const plans: UnitPlan[] = [];
+  const probeStats = { done: 0, total: units.length, probed: 0, ok: 0, cached: 0, failed: 0 };
   let i = 0;
   for (const unit of units) {
     signal.throwIfAborted();
@@ -588,6 +588,10 @@ async function preview(job: Job, runId: string, opts: { refreshTmdb: boolean }):
     }
     state.episodeTitles.set(unit.key, episodeTitles);
     state.identifyNotes.set(unit.key, identifyNotes);
+    if (org.probe === "missing") {
+      probeStats.done = i - 1;
+      await autoProbeUnit(job, state, provider, unit, match?.mediaType ?? unit.kindHint, signal, probeStats);
+    }
     // 引用数等删空目录的边界定了再算（refsOf）
     const row = toUnitRow(runId, unit, match, null, 0);
     let fill: EpisodeFill | null;
@@ -617,6 +621,8 @@ async function preview(job: Job, runId: string, opts: { refreshTmdb: boolean }):
     plans.push(plan);
     jobLog(job, match ? `「${unit.rawName}」→ ${match.title} (${match.year}) [${match.confidence}] ${match.reason}` : `「${unit.rawName}」没有识别出来`);
   }
+  if (probeStats.probed > 0)
+    jobLog(job, `探测编码：识别后按电影/剧集各自模板判定，共 ${probeStats.probed} 个缺标签视频，读到 ${probeStats.ok} 个（${probeStats.cached} 个用缓存），${probeStats.failed} 个没读到`);
 
   setProgress(job, "plan", 0, 0, "规划目标路径");
   // 单元根越到范围外、又是这部作品独占的目录（范围直接选在季目录上）：整棵列一遍，腾空后删不删得知道里面还有什么
@@ -778,27 +784,23 @@ function attachProbes(state: PlanState, accountName: string): void {
   }
 }
 
-/** 设置开着「预览时自动探测」：识别之前把文件名缺标签的视频探一遍，进度写在识别那一栏 */
-async function autoProbe(job: Job, state: PlanState, provider: DriveProvider, signal: AbortSignal): Promise<void> {
-  const wanted = probeVarsOf(state.org);
+/** 识别完成后按实际类型探测这个单元里缺标签的视频：电影只认电影模板要的变量、剧集只认剧集模板要的变量，结果留给紧随其后的规划 */
+async function autoProbeUnit(job: Job, state: PlanState, provider: DriveProvider, unit: Unit, kind: OrganizeMediaType | "unknown", signal: AbortSignal, stats: { done: number; total: number; probed: number; ok: number; cached: number; failed: number }): Promise<void> {
+  const wanted = probeVarsFor(state.org, kind);
   if (wanted.length === 0) return;
-  const targets = probeCandidatesOf(state, undefined, new Map()).filter((f) => lacksProbeTags(f, wanted));
-  if (targets.length === 0) return;
-  let ok = 0;
-  let cached = 0;
-  let failed = 0;
-  for (const [i, f] of targets.entries()) {
+  const targets = probeCandidatesOf(state, [unit.key], new Map()).filter((f) => lacksProbeTags(f, wanted));
+  for (const f of targets) {
     signal.throwIfAborted();
-    setProgress(job, "identify", i, targets.length, `探测编码 ${f.name}`);
+    setProgress(job, "identify", stats.done, stats.total, `探测编码 ${f.name}`);
+    stats.probed++;
     const r = await probeDriveFile(provider, provider.account.name, probeTargetOf(state, f), { signal });
     if (r.status === "ok" && r.probe) {
       f.probe = probeTags(r.probe);
       f.media = mediaBrief(r.probe);
-      ok++;
-      if (r.cached) cached++;
-    } else failed++;
+      stats.ok++;
+      if (r.cached) stats.cached++;
+    } else stats.failed++;
   }
-  jobLog(job, `探测编码：${targets.length} 个视频的文件名里缺模板要用的标签，读到 ${ok} 个（${cached} 个用缓存），${failed} 个没读到`);
 }
 
 export interface ProbeSelection {
@@ -823,13 +825,16 @@ export async function probeUnits(runId: string, sel: ProbeSelection, opts: { ret
   for (const k of [...(sel.key ? [sel.key] : []), ...(sel.keys ?? [])]) if (!state.units.has(k)) throw new HttpError(404, `单元不存在：${k}`);
   const end = beginOp(runId);
   try {
-    const wanted = probeVarsOf(state.org);
     const rows = new Map(listUnits(runId).map((r) => [r.key, r]));
     let targets: UnitFile[];
     if (sel.key) targets = probeCandidatesOf(state, [sel.key], rows);
     else {
       const scope = sel.keys?.length ? sel.keys : [...rows.values()].filter((r) => r.selected).map((r) => r.key);
-      targets = wanted.length === 0 ? [] : probeCandidatesOf(state, scope, rows).filter((f) => lacksProbeTags(f, wanted));
+      targets = scope.flatMap((k) => {
+        const kind = rows.get(k)?.match?.mediaType ?? state.units.get(k)?.kindHint ?? "unknown";
+        const wanted = probeVarsFor(state.org, kind);
+        return wanted.length === 0 ? [] : probeCandidatesOf(state, [k], rows).filter((f) => lacksProbeTags(f, wanted));
+      });
     }
     const ownerOf = new Map<UnitFile, string>();
     for (const u of state.units.values()) for (const f of u.files) ownerOf.set(f, u.key);

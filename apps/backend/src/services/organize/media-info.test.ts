@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { MediaBrief, MediaProbeTags } from "@openstrm/shared";
-import { audioKey, codecFamily, lacksProbeTags, mediaConflicts, probeVarsOf, resolutionBucket, unitMedia } from "./media-info.js";
+import { audioKey, codecFamily, lacksProbeTags, mediaConflicts, probeVarsFor, probeVarsOf, resolutionBucket, unitMedia } from "./media-info.js";
 import { parseMediaName } from "./parse-name.js";
 import { asExtraFile, type UnitFile } from "./units.js";
 
@@ -48,6 +48,17 @@ test("花絮的口径：人改判的听人的，否则看花絮目录和名字�
   const f = { parsed: parseMediaName("Movie.2024.1080p.mkv"), probe: { audio: "AAC 2.0" } } as UnitFile;
   assert.equal(lacksProbeTags(f, ["resolution", "audio"]), false, "分辨率在文件名里、音频在探测结果里");
   assert.equal(lacksProbeTags(f, ["videoCodec"]), true);
+});
+
+test("探测变量按作品类型分开算：电影只认电影模板、剧集只认剧集模板，没识别出类型才退回并集", () => {
+  const org = { templates: { movie: "{title} ({year})[ - {resolution}].{ext}", tv: "Season {season:2}/{title} - S{season:2}E{episode:2}.{ext}" } };
+  assert.deepEqual(probeVarsFor(org, "movie"), ["resolution"]);
+  assert.deepEqual(probeVarsFor(org, "tv"), [], "默认剧集模板没有可探测标签，剧集不探测");
+  assert.deepEqual(probeVarsFor(org, "unknown"), ["resolution"]);
+  const both = { templates: { movie: "{title} - {resolution}.{ext}", tv: "{title} - {videoCodec}.{ext}" } };
+  assert.deepEqual(probeVarsFor(both, "movie"), ["resolution"]);
+  assert.deepEqual(probeVarsFor(both, "tv"), ["videoCodec"]);
+  assert.deepEqual(probeVarsFor(both, "unknown"), ["resolution", "videoCodec"]);
 });
 
 test("冲突：分辨率按档、编码按家族、HDR 只在说有实测无 / 说 DV 实测不是 DV / 说 SDR 实测有 时算", () => {
