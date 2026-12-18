@@ -67,14 +67,14 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      # 镜像名必须全小写，而 github.repository 可能带大写（本仓库就是 openStrm）。
-      # metadata-action 会自己转小写，但 push-by-digest 和 imagetools 用的是原始值。
+      # 镜像名必须全小写。Docker Hub 命名空间是 lennonnian，和 GitHub 的 Lennon-nian 不一致，
+      # 直接用 github.repository 会拼成不存在的 lennon-nian/openstrm；改用登录的 Docker Hub 账号拼。
       - name: Resolve image name
         id: image
         env:
-          REPO: ${{ github.repository }}
+          DOCKER_USER: ${{ secrets.DOCKER_USERNAME }}
         run: |
-          echo "name=${REGISTRY}/$(echo "$REPO" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          echo "name=${REGISTRY}/$(echo "$DOCKER_USER" | tr '[:upper:]' '[:lower:]')/openstrm" >> "$GITHUB_OUTPUT"
 
       # APP_VERSION 要的是裸版本号：本地退回的 package.json 就是这个格式，侧栏显示时才补 v。
       # tag 本身带 v，原样传进去侧栏会显示成 vv2.0.0，这里先去掉。
@@ -133,14 +133,14 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      # 镜像名必须全小写，而 github.repository 可能带大写（本仓库就是 openStrm）。
-      # metadata-action 会自己转小写，但 push-by-digest 和 imagetools 用的是原始值。
+      # 镜像名必须全小写。Docker Hub 命名空间是 lennonnian，和 GitHub 的 Lennon-nian 不一致，
+      # 直接用 github.repository 会拼成不存在的 lennon-nian/openstrm；改用登录的 Docker Hub 账号拼。
       - name: Resolve image name
         id: image
         env:
-          REPO: ${{ github.repository }}
+          DOCKER_USER: ${{ secrets.DOCKER_USERNAME }}
         run: |
-          echo "name=${REGISTRY}/$(echo "$REPO" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          echo "name=${REGISTRY}/$(echo "$DOCKER_USER" | tr '[:upper:]' '[:lower:]')/openstrm" >> "$GITHUB_OUTPUT"
 
       # v 前缀必须交给 flavor：type=semver 碰上预发布版本会丢掉 pattern，
       # 改用写死的 {{version}}，v2.0.0-rc.7 于是被推成了 2.0.0-rc.7。
