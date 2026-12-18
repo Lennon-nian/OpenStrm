@@ -2498,21 +2498,24 @@ function useProbeFake(): void {
   });
 }
 
-test("探测编码：设置开着就在预览时探文件名缺标签的视频，模板的 {resolution} 用探测结果补；有标签的不探；第二次预览走缓存，大小变了重探", async () => {
+test("探测编码：设置开着就在预览时按识别后的类型探缺标签的视频（电影探、默认剧集模板不探），模板的 {resolution} 用探测结果补；有标签的不探；第二次预览走缓存，大小变了重探", async () => {
   useProbeFake();
   try {
     drive.tree.addFile("/tv/probe/Dune.Part.Two.2024.mkv", { size: 1000 });
     drive.tree.addFile("/tv/probe/Up.2009.1080p.mkv", { size: 1000 });
+    drive.tree.addFile("/tv/probe/BEEF.S01.1080p/BEEF.S01E01.1080p.WEB-DL.mkv", { size: 1000 });
     replaceAppSettings({ ...readAppSettings(), organize: { probe: "missing" } });
     const run = await createRun({ taskId: "t1", subPath: "probe" });
     await untilStatus(run.id, ["ready"]);
-    assert.equal(probeFake.opened.length, 1, "只探文件名里没有分辨率的那个");
+    assert.equal(probeFake.opened.length, 1, "只探文件名里没有分辨率的电影；剧集默认模板不用可探测标签，不探");
     assert.ok(probeFake.opened[0].endsWith("/tv/probe/Dune.Part.Two.2024.mkv"), probeFake.opened[0]);
     const dune = listItems(run.id).find((i) => i.srcPath.endsWith("Dune.Part.Two.2024.mkv"))!;
     assert.equal(baseOf(dune.dstPath), "沙丘：第二部 (2024) - 2160p.mkv");
     const up = listItems(run.id).find((i) => i.srcPath.endsWith("Up.2009.1080p.mkv"))!;
     assert.equal(baseOf(up.dstPath), "飞屋环游记 (2009) - 1080p.mkv", "文件名里有的以文件名为准");
-    assert.ok(getRunDetail(run.id).run.log.some((l) => l.includes("探测编码：1 个视频")), getRunDetail(run.id).run.log.join("\n"));
+    const ep = listItems(run.id).find((i) => i.srcPath.endsWith("S01E01.1080p.WEB-DL.mkv"))!;
+    assert.equal(baseOf(ep.dstPath), "怒呛人生 - S01E01.mkv");
+    assert.ok(getRunDetail(run.id).run.log.some((l) => l.includes("探测编码：识别后按电影/剧集各自模板判定，共 1 个缺标签视频")), getRunDetail(run.id).run.log.join("\n"));
 
     // 再预览：缓存里有，不碰网盘
     await cancelRun(run.id);
