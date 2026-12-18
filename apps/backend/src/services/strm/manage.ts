@@ -46,13 +46,14 @@ import { resolveInDataDir } from "../../paths.js";
 import { writeStrm } from "../download/rate-limited.js";
 import { scheduleEmbyRefresh } from "../media-server.js";
 import { isTaskRunning } from "../task/registry.js";
-import { RemoteDirNotFoundError, type DriveProvider } from "../drive/types.js";
+import { RemoteDirNotFoundError, type DriveNode, type DriveProvider } from "../drive/types.js";
 import { providerForTask } from "../drive/registry.js";
 import { episodeKey, inspectStrm, isForeignStrm, showDirOf, type StrmInspection } from "./inspect.js";
 import { decodeSegments, extOf, extSet, stripStrmExt, toStrmPath } from "./naming.js";
 import { hasReleaseNoise } from "../organize/parse-name.js";
 import { cachedProbesByPath, mediaBrief } from "../media/probe.js";
 import { normalizePath } from "../drive/types.js";
+import { isVideoName } from "../library/search-text.js";
 import type { StrmMediaResult } from "@openstrm/shared";
 
 const log = moduleLogger("strm-manage");
@@ -606,6 +607,33 @@ async function collectRemoteFilesForDelete(task: TaskDefinition, rel: string, si
   return [...new Set(files)];
 }
 
+/**
+ * [自定义] 云盘上这个目录子树里的视频，是不是都在待删清单里：
+ * 是的话可以连目录整棵删，115 才不会有只剩图片 / 附件的空壳文件夹；
+ * 有清单外的视频、目录 / 文件数异常多时返回 false（退回逐文件删，最多只多留个空目录）。
+ */
+async function cloudFolderVideosCovered(provider: DriveProvider, dirNode: DriveNode, expectedIds: Set<string>): Promise<boolean> {
+  const seen = new Set<string>();
+  const stack = [String(dirNode.id)];
+  let count = 0;
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (seen.size > 1000) return false;
+    const entries = await provider.listDir(id, undefined, { fresh: true });
+    for (const e of entries) {
+      if (++count > 50_000) return false;
+      if (e.isDir) {
+        stack.push(String(e.id));
+        continue;
+      }
+      if (isVideoName(e.name) && !expectedIds.has(String(e.id))) return false;
+    }
+  }
+  return true;
+}
+
 export async function deletePaths(task: TaskDefinition, rels: string[], deleteCloud = false): Promise<StrmDeleteResult> {
   if (rels.length > STRM_LIMITS.DELETE_MAX) throw new HttpError(400, `一次最多删除 ${STRM_LIMITS.DELETE_MAX} 项`);
   return guarded(task.id, async () => {
@@ -620,33 +648,63 @@ export async function deletePaths(task: TaskDefinition, rels: string[], deleteCl
         if (!mp.rel) throw new HttpError(400, "不能删除任务目录本身");
         const hit = foreignRootHit(mp.rel, roots);
         if (hit) throw new HttpError(400, `${mp.rel} 属于任务 ${hit.taskId} 的输出目录，请在那个任务下操作`);
+        let st;
         try {
-          await fsp.lstat(mp.full);
+          st = await fsp.lstat(mp.full);
         } catch {
           throw new HttpError(404, "不存在");
         }
         // [自定义] 先删云盘原文件：任何一项失败就整项失败、本地 strm 不动，避免 strm 没了云盘还在
         if (provider) {
           const remotes = await collectRemoteFilesForDelete(task, mp.rel, tasks);
-          for (const remote of remotes) {
-            const node = await provider.resolvePath(remote);
-            // 解析不到 = 网盘上已经没有这个文件。典型场景：同一个网盘视频被整理成两个 strm，
-            // 删第一个时已经把网盘文件删了，删第二个时这里就是 null——当作成功跳过，让第二个 strm 也删掉
-            if (!node) {
-              log.info(`云盘已无此文件，跳过云盘删除 ← ${task.account} ${remote}`);
-              continue;
-            }
-            try {
-              await provider.write!.remove({ id: node.id, path: remote, isDir: false });
-            } catch (err) {
-              // 删除报错后再解析一次：若已不存在（另一条 strm / 并发已删 / 缓存里的旧节点），当成功处理；
-              // 仍在才是真失败，整项回滚——绝不因为"以为删了"而留下死链 strm 或漏删云盘文件
-              const still = await provider.resolvePath(remote).catch(() => null);
-              if (still) throw err;
-              log.info(`云盘删除报错但文件已不存在，视为成功 ← ${task.account} ${remote}`);
+          // [自定义] 删的是目录时，若云盘上对应目录里的视频正好都在待删清单里，就连目录整棵删掉；
+          // 否则 115 上只删掉视频文件，原文件夹（空壳或只剩图片/附件）会一直留在网盘里
+          let folderRemoved = false;
+          if (st.isDirectory() && provider.kind === "115" && remotes.length > 0) {
+            const origin = normalizePath(task.originPath);
+            const remoteDir = origin === "/" ? `/${mp.rel}` : `${origin}/${mp.rel}`;
+            const allInside = remotes.every((remote) => remote.startsWith(`${remoteDir}/`));
+            if (allInside) {
+              try {
+                const dirNode = await provider.resolvePath(remoteDir);
+                if (dirNode && dirNode.isDir) {
+                  const expectedIds = new Set<string>();
+                  for (const remote of remotes) {
+                    const n = await provider.resolvePath(remote);
+                    if (n) expectedIds.add(String(n.id));
+                  }
+                  if (await cloudFolderVideosCovered(provider, dirNode, expectedIds)) {
+                    await provider.write!.remove({ id: dirNode.id, path: remoteDir, isDir: true });
+                    folderRemoved = true;
+                    log.info(`已删除云盘目录（含 ${remotes.length} 个视频）← ${task.account} ${remoteDir}`);
+                  }
+                }
+              } catch (err) {
+                log.warn(`云盘目录整删失败，退回逐文件删除 ← ${task.account} ${remoteDir}: ${errMsg(err)}`);
+              }
             }
           }
-          if (remotes.length > 0) log.info(`已处理云盘原文件 ${remotes.length} 个 ← ${task.account} ${mp.rel}`);
+          if (!folderRemoved) {
+            for (const remote of remotes) {
+              const node = await provider.resolvePath(remote);
+              // 解析不到 = 网盘上已经没有这个文件。典型场景：同一个网盘视频被整理成两个 strm，
+              // 删第一个时已经把网盘文件删了，删第二个时这里就是 null——当作成功跳过，让第二个 strm 也删掉
+              if (!node) {
+                log.info(`云盘已无此文件，跳过云盘删除 ← ${task.account} ${remote}`);
+                continue;
+              }
+              try {
+                await provider.write!.remove({ id: node.id, path: remote, isDir: false });
+              } catch (err) {
+                // 删除报错后再解析一次：若已不存在（另一条 strm / 并发已删 / 缓存里的旧节点），当成功处理；
+                // 仍在才是真失败，整项回滚——绝不因为"以为删了"而留下死链 strm 或漏删云盘文件
+                const still = await provider.resolvePath(remote).catch(() => null);
+                if (still) throw err;
+                log.info(`云盘删除报错但文件已不存在，视为成功 ← ${task.account} ${remote}`);
+              }
+            }
+          }
+          if (remotes.length > 0 && !folderRemoved) log.info(`已处理云盘原文件 ${remotes.length} 个 ← ${task.account} ${mp.rel}`);
         }
         // 不跟随符号链接：删链接只删链接本身。删完不清父目录——用户正在浏览的目录不该凭空消失
         await fsp.rm(mp.full, { recursive: true, force: true });
