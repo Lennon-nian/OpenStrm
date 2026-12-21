@@ -13,6 +13,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 
+const cleanupDirs: string[] = [];
 for (const name of ["CONFIG_DIR", "DATA_DIR"]) {
   const base = process.env[name];
   if (!base) {
@@ -21,12 +22,31 @@ for (const name of ["CONFIG_DIR", "DATA_DIR"]) {
   mkdirSync(base, { recursive: true });
   const dir = mkdtempSync(path.join(base, "run-"));
   process.env[name] = dir;
-  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  cleanupDirs.push(dir);
 }
 process.env.LOG_LEVEL ??= "silent";
 
 // 动态导入：LOG_LEVEL 和目录必须在 paths / logger 模块求值之前设好
 const { initDb } = await import("../db/migrate.js");
+const { sqlite } = await import("../db/client.js");
 await initDb();
+
+// Windows 上 better-sqlite3 的 WAL 句柄会锁住 openstrm.db，进程退出时若直接 rmSync 会抛 EBUSY。
+// 先关库释放句柄再删目录；任一步失败都吞掉——临时目录留在系统 temp 里无妨，但不能让 exit
+// handler 抛未捕获异常污染测试结果（CI 的 Linux 上本来就能删掉打开的文件）。
+process.on("exit", () => {
+  try {
+    sqlite.close();
+  } catch {
+    /* 已经关过 */
+  }
+  for (const dir of cleanupDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* 临时目录删不掉无妨 */
+    }
+  }
+});
 
 export {};

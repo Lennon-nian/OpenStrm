@@ -1,7 +1,7 @@
 /**
  * 预览：建 run → 列范围 → 分单元 → 识别（TMDB）→ 规划 → 落库；预览里改单元 / 换匹配；换匹配弹框的 TMDB 搜索。
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { OrganizeKindOverride, OrganizeEpisodePin, OrganizeProbeResult, OrganizeNaming, OrganizeCandidate, OrganizeConflictResolution, OrganizeHint, OrganizeItem, OrganizeMatch, OrganizeMatchMemory, OrganizeMediaType, OrganizeRun, OrganizeRunMode, OrganizeRunStats, OrganizeSeasonInfo, OrganizeTrigger, OrganizeUnit, OrganizeUnitPatch, TaskDefinition } from "@openstrm/shared";
 import { getAll as listLibraryEntries } from "../../db/repositories/media-library.js";
 import { getRun, getRunHints, getUnit, insertRun, listItems, listRunsByStatus, listUnits, recallMatch, replaceItems, replaceUnits, updateRun, updateUnit, type NewItem, listSkips } from "../../db/repositories/organize.js";
@@ -482,9 +482,21 @@ function toUnitRow(runId: string, unit: Unit, match: OrganizeMatch | null, plan:
   };
 }
 
-function toItemRows(task: TaskDefinition, items: PlannedItem[]): NewItem[] {
+/**
+ * 项的 id 在一次预览里要稳定：每次改清单都整批 replaceItems，id 跟着变会让页面拿旧 id 改第二项时静默失败
+ * （patchItems 按 id 找项，找不到就什么都不改）。同一 run、同一文件 / 目录操作永远是同一个 id，
+ * 目标路径变了也不换 id（改模板 / 钉季集只是改目标，源文件还是那一件）。
+ */
+function itemId(runId: string, it: PlannedItem): string {
+  return createHash("sha1")
+    .update(JSON.stringify([runId, it.unitKey, it.kind, it.srcPath || it.dstPath]))
+    .digest("hex")
+    .slice(0, 32);
+}
+
+function toItemRows(task: TaskDefinition, items: PlannedItem[], runId: string): NewItem[] {
   return items.map((it, seq) => ({
-    id: randomUUID(),
+    id: itemId(runId, it),
     unitKey: it.unitKey,
     seq,
     kind: it.kind,
@@ -639,7 +651,7 @@ async function preview(job: Job, runId: string, opts: { refreshTmdb: boolean }):
   for (const row of rows) row.referencedBy = refsOf(state, state.units.get(row.key)!, rmdirs);
   planStates.set(runId, state);
   replaceUnits(runId, rows);
-  replaceItems(runId, toItemRows(task, items));
+  replaceItems(runId, toItemRows(task, items, runId));
   const stats = computeStats(rows, listItems(runId), "apply");
   const superseded = supersedeCovered(run);
   if (superseded > 0) jobLog(job, `作废了 ${superseded} 个范围被这次覆盖的旧预览`);
@@ -741,7 +753,7 @@ async function previewLocal(
   for (const row of rows) row.referencedBy = refsOf(state, state.units.get(row.key)!, rmdirs);
   planStates.set(runId, state);
   replaceUnits(runId, rows);
-  replaceItems(runId, toItemRows(task, items));
+  replaceItems(runId, toItemRows(task, items, runId));
   const stats = computeStats(rows, listItems(runId), "apply");
   const superseded = supersedeCovered(run);
   if (superseded > 0) jobLog(job, `作废了 ${superseded} 个范围被这次覆盖的旧预览`);
@@ -1005,7 +1017,7 @@ function replanRun(run: OrganizeRun, state: PlanState, changed: Map<string, Orga
       updateUnit(run.id, r.key, { ...(pruned ? { resolutions: Object.fromEntries(kept) } : {}), referencedBy: refs });
     }
   }
-  replaceItems(run.id, toItemRows(state.task, all));
+  replaceItems(run.id, toItemRows(state.task, all, run.id));
   updateRun(run.id, { stats: computeStats(listUnits(run.id), listItems(run.id), "apply") });
 }
 

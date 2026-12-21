@@ -1793,9 +1793,16 @@ test("patchUnit 之后别的单元照旧：谁先占到目标不变，附属文�
     const items = listItems(run.id);
     return ["/tv/inbox/BEEF.S01.1080p/BEEF.S01E01.1080p.WEB-DL.mkv", "/tv/inbox/怒呛人生.S01.720p/怒呛人生.S01E01.720p.mkv", "/tv/inbox/怒呛人生.S01.720p/poster.jpg"].map((p) => items.find((i) => i.srcPath === p)?.action);
   };
-  assert.deepEqual(actions(), ["move", "conflict", "skip"]);
+  // 两个单元都识别成同一部剧、算出同一个 S01E01 目标：谁先占到目标由单元排序决定，
+  // 而排序用的是 localeCompare，不同平台/ICU 版本的中英文顺序不同（本机 BEEF 变 conflict，CI 上 move）。
+  // 两种都是合法结果：先占到的 move、后到的 conflict，附属图跟着它的主人（move 或 skip）。
+  // 只断言与顺序无关的事实：两个正片恰好一个 move 一个 conflict；真正要验证的是 patchUnit 前后逐项不变。
+  const before = actions();
+  const videosBefore = before.slice(0, 2); // 两个正片；第三个是附属图，跟着它的主人
+  assert.equal(videosBefore.filter((a) => a === "move").length, 1);
+  assert.equal(videosBefore.filter((a) => a === "conflict").length, 1);
   await patchUnit(run.id, "inbox/BEEF.S01.1080p", { remember: true });
-  assert.deepEqual(actions(), ["move", "conflict", "skip"], "改了别的单元，这边的结果不变（原来从库里的项反推，720p 那集会反过来抢到目标）");
+  assert.deepEqual(actions(), before, "改了别的单元，这边的结果不变（原来从库里的项反推，720p 那集会反过来抢到目标）");
   assert.equal(getRunDetail(run.id).run.stats.conflicts, 1);
 });
 
@@ -2656,6 +2663,35 @@ test("钉季 / 集：看不出集数的文件钉了集就能排；钉了的不�
   assert.equal(at().action, "skip");
 });
 
+test("钉季 / 集：改清单后 id 不变，连续钉两个文件都生效；S00E00 排进特别篇", async () => {
+  drive.tree.addFile("/tv/inbox/BEEF.S01.1080p/BEEF.前篇.WEB-DL.mkv");
+  drive.tree.addFile("/tv/inbox/BEEF.S01.1080p/BEEF.后篇.WEB-DL.mkv");
+  const run = await createRun({ taskId: "t1", subPath: "inbox" });
+  await untilStatus(run.id, ["ready"]);
+  const srcA = "/tv/inbox/BEEF.S01.1080p/BEEF.前篇.WEB-DL.mkv";
+  const srcB = "/tv/inbox/BEEF.S01.1080p/BEEF.后篇.WEB-DL.mkv";
+  const before = listItems(run.id).filter((i) => i.srcPath === srcA || i.srcPath === srcB);
+  assert.equal(before.length, 2);
+  assert.ok(before.every((i) => i.action === "skip"), before.map((i) => i.reason).join(" | "));
+  const a = before.find((i) => i.srcPath === srcA)!;
+  const b = before.find((i) => i.srcPath === srcB)!;
+  const idsBefore = listItems(run.id).map((i) => i.id);
+
+  // 模拟页面：第一次钉完之后，第二次还拿着刷新前拿到的 id 和项对象
+  await patchItems(run.id, [a.id], { pin: { season: 0, episode: 0 } });
+  await patchItems(run.id, [b.id], { pin: { season: 0, episode: 1 } });
+
+  const after = listItems(run.id);
+  assert.ok(idsBefore.every((id) => after.some((i) => i.id === id)), "重规划后老项的 id 还在");
+  const atA = after.find((i) => i.srcPath === srcA)!;
+  const atB = after.find((i) => i.srcPath === srcB)!;
+  assert.notEqual(atA.action, "skip", JSON.stringify(atA));
+  assert.notEqual(atB.action, "skip", JSON.stringify(atB));
+  assert.equal(atA.dstPath, "/tv/怒呛人生 (2023) [tmdbid=153312]/Season 00/怒呛人生 - S00E00.mkv");
+  assert.equal(atB.dstPath, "/tv/怒呛人生 (2023) [tmdbid=153312]/Season 00/怒呛人生 - S00E01.mkv");
+  assert.notEqual(atA.id, atB.id, "两个文件不能撞同一个 id");
+});
+
 test("改文件名：目录照旧、扩展名补上、字幕跟着；不能带目录；撤掉回到模板的名字", async () => {
   const run = await createRun({ taskId: "t1", subPath: "inbox" });
   await untilStatus(run.id, ["ready"]);
@@ -2717,6 +2753,42 @@ test("改判正片 / 花絮：按文件改、只给视频、撤掉回到按规�
   await untilStatus(local.id, ["ready"]);
   const video = listItems(local.id).find((i) => i.kind === "video")!;
   await assert.rejects(patchItems(local.id, [video.id], { kind: "extra" }), (err: unknown) => err instanceof HttpError && err.extra.code === "NOT_TMDB_RUN");
+});
+
+test("文件行连续编辑：钉/撤钉、改名/撤改名、当正片/当花絮 用同一批 id 都生效（id 稳定、changed=1）", async () => {
+  drive.tree.addFile("/tv/inbox/BEEF.S01.1080p/Featurettes/BEEF.S01E03.1080p.WEB-DL.mkv");
+  const run = await createRun({ taskId: "t1", subPath: "inbox" });
+  await untilStatus(run.id, ["ready"]);
+  const by = (s: string) => listItems(run.id).find((i) => i.srcPath.endsWith(s))!;
+  const key = "inbox/BEEF.S01.1080p";
+  const unit = () => listUnits(run.id).find((u) => u.key === key)!;
+  // 页面只在渲染时拿一次 id，之后连续点菜单项都拿这同一个 id（中间不重新读清单）
+  const e01 = by("BEEF.S01E01.1080p.WEB-DL.mkv");
+  const e02 = by("BEEF.S01E02.1080p.WEB-DL.mkv");
+  const extra = listItems(run.id).find((i) => i.srcPath.includes("/Featurettes/"))!;
+  const [idE01, idE02, idExtra] = [e01.id, e02.id, extra.id];
+
+  // 改钉的季 / 集
+  assert.equal((await patchItems(run.id, [idE01], { pin: { season: 1, episode: 1 } })).changed, 1);
+  assert.deepEqual(unit().pins, { [e01.srcPath]: { season: 1, episode: 1 } });
+  // 改文件名
+  assert.equal((await patchItems(run.id, [idE02], { name: "第二集" })).changed, 1);
+  assert.deepEqual(unit().renames, { [e02.srcPath]: "第二集" });
+  // 当正片
+  assert.equal((await patchItems(run.id, [idExtra], { kind: "video" })).changed, 1);
+  assert.deepEqual(unit().kinds, { [extra.srcPath]: "video" });
+
+  // 三次重规划之后，每个文件的 id 还是当初渲染时的那一个
+  assert.equal(by("BEEF.S01E01.1080p.WEB-DL.mkv").id, idE01);
+  assert.equal(by("BEEF.S01E02.1080p.WEB-DL.mkv").id, idE02);
+  assert.equal(listItems(run.id).find((i) => i.srcPath.includes("/Featurettes/"))!.id, idExtra, "改判正片/花絮改的是 kind override，不改 file.kind，id 也不该变");
+
+  // 当花絮 / 撤钉 / 撤改名 / 撤改判，继续用原来的 id
+  assert.equal((await patchItems(run.id, [idExtra], { kind: "extra" })).changed, 1);
+  assert.equal((await patchItems(run.id, [idE01], { pin: null })).changed, 1);
+  assert.equal((await patchItems(run.id, [idE02], { name: null })).changed, 1);
+  assert.equal((await patchItems(run.id, [idExtra], { kind: null })).changed, 1);
+  assert.deepEqual({ pins: unit().pins, renames: unit().renames, kinds: unit().kinds }, { pins: {}, renames: {}, kinds: {} });
 });
 
 test("不整理的目录：预览时挡在作品扫描之外，日志和详情都说明；缺集按每季集数算出来", async () => {

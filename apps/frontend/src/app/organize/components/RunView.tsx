@@ -318,8 +318,13 @@ export function RunView({
   const editItem = async (unit: OrganizeUnit, item: OrganizeItem, patch: { pin?: OrganizeEpisodePin | null; name?: string | null; kind?: OrganizeKindOverride | null }): Promise<boolean> => {
     markPatching([unit.key], true);
     try {
-      await api.organize.patchItems(runId, [item.id], patch);
+      const r = await api.organize.patchItems(runId, [item.id], patch);
       await load();
+      // 后端按 id 找项：id 找不到时返回 changed=0，不能装作改成了（弹框关掉、清单还是旧的）
+      if (r.changed === 0) {
+        toast.warning("这一项已经不在当前清单里了，已刷新；请按刷新后的清单再点一次");
+        return false;
+      }
       return true;
     } catch (err) {
       toast.error(apiErrorMessage(err, "修改失败"));
@@ -580,6 +585,11 @@ export function RunView({
             <StatusBadge tone="brand" className="tabular-nums">
               {run.stats.planned} 项要动
             </StatusBadge>
+            {run.status === "ready" && run.stats.planned === 0 && (
+              <StatusBadge tone="warning" title="文件要有「整理后」的目标才会执行：钉季 / 集、改文件名、或勾上被取消的文件">
+                没有要执行的项
+              </StatusBadge>
+            )}
             {run.stats.keep > 0 && <StatusBadge tone="neutral" className="tabular-nums">{run.stats.keep} 项已规范</StatusBadge>}
             {run.stats.conflicts > 0 && <StatusBadge tone="danger" className="tabular-nums">{run.stats.conflicts} 项冲突</StatusBadge>}
             {run.stats.skipped > 0 && <StatusBadge tone="neutral" className="tabular-nums">{run.stats.skipped} 项跳过</StatusBadge>}
@@ -639,10 +649,11 @@ export function RunView({
         )}
       </section>
 
-      {run.status === "ready" && (!editable || outdated) && (
+      {run.status === "ready" && (!editable || outdated || !canApply) && (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm">
           <AlertTriangle className="size-4 shrink-0 text-warning" />
           <div className="min-w-0 flex-1 space-y-1">
+            {!canApply && <p>没有要执行的项：{applicable.reason}。把文件钉上季 / 集或改好文件名，让它们有「整理后」的目标，就会出现执行按钮。</p>}
             {outdated?.kind === "changed" && (
               <p>
                 预览之后这个任务又整理 / 撤销过（{fmtTime(outdated.at * 1000)}
