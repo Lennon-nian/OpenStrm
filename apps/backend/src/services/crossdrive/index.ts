@@ -49,11 +49,12 @@ export function currentDriveCookies(): { quark?: string; "115"?: string } {
   return out;
 }
 
-export async function ensureCookiesSynced(force = false): Promise<void> {
+export async function ensureCookiesSynced(force = false): Promise<boolean> {
   try {
-    await syncCookiesToHub(currentDriveCookies(), force);
+    return await syncCookiesToHub(currentDriveCookies(), force);
   } catch (err) {
     log.warn({ err }, "同步 cookie 到 115-media-hub 失败（不影响转存）");
+    return false;
   }
 }
 
@@ -92,7 +93,9 @@ export async function enqueueQuarkTo115(input: EnqueueCrossDriveInput): Promise<
     source_path: input.sourcePath,
     filename: input.filename,
     title: input.title,
-    file_size: input.fileSize || 0,
+    // hub 把 file_size=0 当成「已知大小 0」，会在下载完后报「下载不完整（N/0 字节）」；
+    // 不知道大小时传 -1，让 hub 从源端元信息探测真实大小
+    file_size: input.fileSize && input.fileSize > 0 ? input.fileSize : -1,
     target_dir_id: input.targetDirId || "0",
     target_path: input.targetPath || "",
     origin: input.origin || "openstrm",

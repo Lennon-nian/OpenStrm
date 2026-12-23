@@ -106,7 +106,7 @@ export default async function (fastify: FastifyInstance) {
     let isDir = Boolean(body.isDir);
     let filename = body.title || "";
     let sourcePath = body.path || "";
-    const fileSize = 0;
+    const fileSize = -1;
 
     if (!sourceFileId) {
       if (!body.taskId) throw new HttpError(400, "需要 sourceFileId 或 taskId + path");
