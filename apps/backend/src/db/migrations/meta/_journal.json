@@ -239,6 +239,27 @@
       "when": 1797285859146,
       "tag": "0033_subscriptions",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1797635459781,
+      "tag": "0034_organize_edited",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1797864302001,
+      "tag": "0035_follow_organize",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1797882770493,
+      "tag": "0036_subscription_fallback",
+      "breakpoints": true
     }
   ]
 }

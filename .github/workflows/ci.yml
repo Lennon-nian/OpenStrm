@@ -42,6 +42,14 @@ jobs:
       - name: Hygiene
         run: bash scripts/check-hygiene.sh
 
+      # 用户直接拿去用的几份 compose，写错一个缩进就起不来
+      - name: Compose files
+        run: |
+          docker compose config -q
+          docker compose -f docker-compose.build.yml config -q
+          docker compose -f deploy/docker-compose.yml config -q
+          COMPOSE_PROFILES=search docker compose -f deploy/docker-compose.yml config -q
+
       # 用例会改写 settings 表、在 DATA_DIR 里建删目录，必须指到临时目录——
       # src/test/setup.ts 见不到这两个变量会直接拒绝运行
       - name: Unit and integration tests
@@ -106,6 +114,25 @@ jobs:
           code=$(probe http://127.0.0.1:3000/api/settings)
           [ "$code" = "401" ] || { echo "::error::API :3000/api/settings 期望 401，实际 $code"; exit 1; }
           echo "  API :3000/api/settings -> 401"
+
+          # 帮助文档要登录才看得到：正文只从接口来，没登录是 401，谁都拿得到的静态文件里一个字都没有。
+          # 探针是 docs/install.md 里一个只在正文出现的小节标题（界面的脚本里没有它）；这一节改了名就先报出来，别让检查悄悄失效
+          code=$(probe http://127.0.0.1:3000/api/docs/install)
+          [ "$code" = "401" ] || { echo "::error::没登录读帮助文档 :3000/api/docs/install 期望 401，实际 $code"; exit 1; }
+          needle='从 v2.0.0 以前升级'
+          docker exec smoke grep -qF "# $needle" /app/docs/install.md \
+            || { echo "::error::镜像的 /app/docs/install.md 里没有「$needle」这一节：文档没拷进镜像，或者这一节改了名、探针要跟着换"; exit 1; }
+          if docker exec smoke grep -rqF "$needle" /app/frontend; then
+            echo "::error::帮助文档的正文进了静态文件（/app/frontend），没登录就拿得到"; exit 1
+          fi
+          echo "  帮助文档 没登录 :3000/api/docs/install -> 401，静态文件里没有正文"
+
+          # 设上管理密码（新装的第一个人设得上，设完就是登录状态），带着登录读得到那一篇：镜像里的文档后端找得到
+          password=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
+          token=$(curl -fsS --max-time 10 -H 'content-type: application/json' -d "{\"password\":\"$password\"}" http://127.0.0.1:3000/api/auth/setup | jq -r .token)
+          curl -fsS --max-time 10 -H "authorization: Bearer $token" http://127.0.0.1:3000/api/docs/install | jq -r .markdown | grep -qF "# $needle" \
+            || { echo "::error::登录以后读不到帮助文档 :3000/api/docs/install"; exit 1; }
+          echo "  帮助文档 登录后 :3000/api/docs/install -> 有正文"
 
           # 镜像自带的 HEALTHCHECK 走的是 /api/health，等它把容器判成 healthy
           for i in $(seq 1 12); do

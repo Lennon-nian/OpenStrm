@@ -61,9 +61,15 @@ COPY --from=backend-builder /deploy/backend ./backend
 # 前端：静态文件，entrypoint 用 FRONTEND_DIR 指给后端
 COPY --from=frontend-builder /app/apps/frontend/out ./frontend
 
+# 帮助文档的原文，和装的版本对得上；entrypoint 用 DOCS_DIR 指给后端。界面的「帮助」登录以后经接口读它：
+# 不能打进上面的静态文件，那些谁都拿得到
+COPY docs ./docs
+
 # Entrypoint
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+# docker exec openstrm reset-password：忘了管理密码时换一个，不动别的数据
+COPY docker-reset-password.sh /usr/local/bin/reset-password
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh /usr/local/bin/reset-password
 
 # 3000 管理界面 + API / 8091 Emby 代理
 EXPOSE 3000 8091

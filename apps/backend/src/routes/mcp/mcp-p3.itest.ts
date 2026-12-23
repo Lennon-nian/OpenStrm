@@ -39,6 +39,7 @@ import { __test_dropPlanState, applyRun, cancelAllRuns, getRunDetail, setOrganiz
 import type { TmdbApi } from "../../services/organize/identify.js";
 import type { TmdbDetails, TmdbEpisode, TmdbSearchResult } from "../../services/tmdb.js";
 import { cancelAllRunningTasks } from "../../services/task/registry.js";
+import { personAnswers, userReplied } from "../../test/confirm-timing.js";
 import { FakeDrive, type FakeTree } from "../../test/fake-drive.js";
 import { HttpError } from "../../lib/http-error.js";
 import type { MediaInfoResult } from "mediainfo.js";
@@ -531,7 +532,13 @@ test("追更：新建的子目录被整理删掉后追更跟到作品目录；�
     a.addFile("/BEEF.S01E03.1080p.WEB-DL.mkv");
     const checkedA = await call(client, "follow_check", { follow: followA });
     assert.equal(checkedA.data.run?.added, 1, JSON.stringify(checkedA.data));
-    assert.ok(drive.tree.get("/tv/怒呛人生 (2023) [tmdbid=153312]/BEEF.S01E03.1080p.WEB-DL.mkv"));
+    // 转存时说了整理，追更的新集也整理：带着上次的沿用，直接执行
+    const runA = checkedA.data.organize?.runId as string;
+    assert.ok(runA, JSON.stringify(checkedA.data));
+    await applyWhenReady(runA);
+    assert.deepEqual(getRunDetail(runA).run.scopePaths, ["怒呛人生 (2023) [tmdbid=153312]/BEEF.S01E03.1080p.WEB-DL.mkv"], "下一集直接落进作品目录");
+    assert.equal(getRunDetail(runA).run.mode, "auto");
+    assert.ok(drive.tree.get("/tv/怒呛人生 (2023) [tmdbid=153312]/Season 01/怒呛人生 - S01E03.mkv"));
 
     // 分享根是片名目录、不给 subPath（「找片入库」教的做法）：整理把「怒呛人生」挪空删掉，
     // 以前下一次追更就报「无法在网盘上找到保存目录」；现在建出来接着落，任务开着自动整理的整个交给整理
@@ -611,7 +618,8 @@ test("整理：没配 TMDB 时说清楚只能用户去设置页填，别让模�
 
 /* ------------------------------- 当面确认 ------------------------------- */
 
-test("当面确认：新协议、声明了 elicitation 的客户端先弹确认框（内容是 confirmText），同意才执行、拒绝不执行", async () => {
+test("当面确认：新协议、声明了 elicitation 的客户端先弹确认框（内容是 confirmText），同意才执行、拒绝不执行", async (t) => {
+  personAnswers(t);
   const asked: string[] = [];
   const declining = await connect(dailyToken, { modern: true, elicit: (m) => (asked.push(m), { action: "decline" }) });
   const accepting = await connect(dailyToken, { modern: true, elicit: (m) => (asked.push(m), { action: "accept", content: { confirm: true } }) });
@@ -637,6 +645,122 @@ test("当面确认：新协议、声明了 elicitation 的客户端先弹确认�
   } finally {
     await declining.close();
     await accepting.close();
+  }
+});
+
+/** 说自己能弹确认框、其实没弹给人看的客户端：框一到就替人回「不同意」（ChatGPT 有时会这样） */
+const neverShown = (asked: string[]): ConnectOpts => ({ modern: true, elicit: (m) => (asked.push(m), { action: "decline" }) });
+
+test("当面确认：客户端没把框弹给人看就回了不同意：说清楚、改在对话里问；马上重试的不算，用户点头后同样的参数再调才做", async (t) => {
+  const asked: string[] = [];
+  const client = await connect(dailyToken, neverShown(asked));
+  try {
+    const { runId } = await previewInbox(client);
+    // 清单有人改过：作废它要问
+    assert.equal((await call(client, "organize_adjust", { run: runId, select: "confident" })).isError, false);
+    const again = { task: "tv", subPath: "inbox", fresh: true };
+
+    const first = await call(client, "organize_preview", again);
+    assert.equal(first.data.code, "CONFIRM_NOT_SHOWN", JSON.stringify(first.data));
+    assert.equal(first.data.confirmText, asked[0], "要给用户看的就是框里那段话");
+    assert.match(first.data.hint, /问.*同样的参数/);
+    const rushed = await call(client, "organize_preview", again);
+    assert.equal(rushed.data.code, "CONFIRM_NOT_SHOWN", "没等用户回话就重试的不算");
+    assert.equal((await call(client, "organize_status", { run: runId })).data.run.status, "ready", "旧清单还在");
+
+    userReplied(t);
+    const done = await call(client, "organize_preview", again);
+    assert.equal(done.data.state, "ready", JSON.stringify(done.data));
+    assert.notEqual(done.data.runId, runId);
+    assert.equal((await call(client, "organize_status", { run: runId })).data.run.status, "cancelled");
+    assert.equal(asked.length, 1, "问过一次就不再弹");
+
+    // 执行整理要动网盘：一样改在对话里问，顺带说整理页能自己点；用户点头后同样的参数再调就执行
+    const apply = { run: done.data.runId, planVersion: done.data.planVersion };
+    const asking = await call(client, "organize_apply", apply);
+    assert.equal(asking.data.code, "CONFIRM_NOT_SHOWN", JSON.stringify(asking.data));
+    assert.match(asking.data.hint, /问.*同样的参数/);
+    assert.match(asking.data.hint, /「整理」页/);
+    assert.equal((await call(client, "organize_status", { run: done.data.runId })).data.run.status, "ready", "还没执行");
+    const applied = await call(client, "organize_apply", apply);
+    assert.equal(applied.isError, false, JSON.stringify(applied.data));
+    assert.equal((await call(client, "organize_status", { run: done.data.runId, waitSeconds: 5 })).data.run.status, "done");
+    assert.equal(asked.length, 2, "执行那一步弹过一次框，点头后再调不再弹");
+  } finally {
+    await client.close();
+  }
+});
+
+test("当面确认：没有人改过的清单，重新预览、作废都不弹框；改过的才弹，并且说明改过", async () => {
+  const asked: string[] = [];
+  const client = await connect(dailyToken, neverShown(asked));
+  try {
+    const first = await previewInbox(client);
+    const there = await call(client, "organize_preview", { task: "tv", subPath: "inbox" });
+    assert.equal(there.data.existing, true);
+    assert.equal(there.data.runs[0].edited, undefined);
+    const fresh = await call(client, "organize_preview", { task: "tv", subPath: "inbox", fresh: true });
+    assert.equal(fresh.data.state, "ready", JSON.stringify(fresh.data));
+    assert.notEqual(fresh.data.runId, first.runId);
+    assert.equal((await call(client, "organize_cancel", { run: fresh.data.runId, discard: true })).data.run.status, "cancelled");
+    assert.equal(asked.length, 0);
+
+    // 界面上改的也算
+    const { runId } = await previewInbox(client);
+    const { units } = (await rest(session, "GET", `/api/organize/runs/${runId}`)).json() as { units: Array<{ key: string; match: unknown }> };
+    const unit = units.find((u) => u.match)!;
+    assert.equal((await rest(session, "PUT", `/api/organize/runs/${runId}/units`, { keys: [unit.key], selected: false })).statusCode, 200);
+    const edited = await call(client, "organize_preview", { task: "tv", subPath: "inbox" });
+    assert.equal(edited.data.runs[0].edited, true);
+    assert.match(edited.data.message, /改过/);
+    assert.equal((await call(client, "organize_cancel", { run: runId, discard: true })).data.code, "CONFIRM_NOT_SHOWN");
+    assert.equal(asked.length, 1);
+  } finally {
+    await client.close();
+  }
+});
+
+test("当面确认：删东西的，框没弹给人看也改在对话里问，顺带给出界面上的地方；马上重试的不算，用户点头后同样的参数再调才删", async (t) => {
+  const asked: string[] = [];
+  const full = await connect(fullToken, neverShown(asked));
+  try {
+    const paths = ["Keep"];
+    const strm = path.join(DATA_DIR, tv.targetPath, "Keep", "a.strm");
+    fs.mkdirSync(path.dirname(strm), { recursive: true });
+    fs.writeFileSync(strm, "x");
+    const r = await call(full, "strm_delete", { task: "tv", paths });
+    assert.equal(r.data.code, "CONFIRM_NOT_SHOWN", JSON.stringify(r.data));
+    assert.match(r.data.hint, /问.*同样的参数/);
+    assert.match(r.data.hint, /「strm 管理」页/);
+    const rushed = await call(full, "strm_delete", { task: "tv", paths });
+    assert.equal(rushed.data.code, "CONFIRM_NOT_SHOWN", "没等用户回话就重试的不算");
+    assert.ok(fs.existsSync(strm), "还没删");
+
+    userReplied(t);
+    const done = await call(full, "strm_delete", { task: "tv", paths });
+    assert.equal(done.isError, false, JSON.stringify(done.data));
+    assert.ok(!fs.existsSync(strm), "用户点头后删了");
+    assert.equal(asked.length, 1, "问过一次就不再弹");
+  } finally {
+    await full.close();
+  }
+});
+
+test("当面确认：客户端点了同意、没带表单内容，也是同意；去掉勾的才不是", async (t) => {
+  personAnswers(t);
+  const bare = await connect(dailyToken, { modern: true, elicit: () => ({ action: "accept" }) });
+  const unchecked = await connect(dailyToken, { modern: true, elicit: () => ({ action: "accept", content: { confirm: false } }) });
+  try {
+    const preview = await previewInbox(bare);
+    const apply = { run: preview.runId, planVersion: preview.planVersion };
+    assert.equal((await call(unchecked, "organize_apply", apply)).data.code, "DECLINED", "去掉勾再提交的一定是人，回得再快也是拒绝");
+    assert.equal((await call(bare, "organize_status", { run: preview.runId })).data.run.status, "ready");
+    const done = await call(bare, "organize_apply", apply);
+    assert.equal(done.isError, false, JSON.stringify(done.data));
+    await waitForRun(preview.runId);
+  } finally {
+    await bare.close();
+    await unchecked.close();
   }
 });
 
@@ -1148,6 +1272,9 @@ test("修补：追更——立即检查要改网盘档、暂停着的不查；�
     assert.equal(retarget.statusCode, 403);
     assert.equal(retarget.json().code, "FIELD_NOT_ALLOWED");
     assert.equal((await rest(bearer(dailyToken), "PUT", `/api/follow/${id}`, { enabled: true })).statusCode, 200);
+    const organized = await rest(bearer(dailyToken), "PUT", `/api/follow/${id}`, { organize: true });
+    assert.equal(organized.statusCode, 200, "令牌能改新集整理（和找新链接一样）");
+    assert.equal(organized.json().organize, true);
 
     const listed = await rest(bearer(readToken), "GET", "/api/follow");
     assert.equal(listed.statusCode, 200);
@@ -1331,5 +1458,23 @@ test("整理：智能体改标题 / 钉季集 / 改文件名都进清单，confi
     assert.equal(unitKind.data.code, "VALIDATION", "kind 只给文件");
   } finally {
     await client.close();
+  }
+});
+
+test("追更的新集整理：share_save 带 follow 时 organize: true 也管之后的新集，false 只管这一次；follow_list 看得到，follow_update 能改", async () => {
+  const share = drive.share!.define("org1234567ab", { title: "整理剧", password: "abcd" });
+  share.addFile("/Org.Show.S01E01.mkv");
+  const daily = await connect(dailyToken);
+  try {
+    const saved = await call(daily, "share_save", { link: "https://pan.quark.cn/s/org1234567ab?pwd=abcd", task: "tv", subPath: "org", follow: true, organize: false });
+    assert.equal(saved.data.state, "done", JSON.stringify(saved.data));
+    const id = saved.data.follow.id as string;
+    assert.equal((await call(daily, "follow_list", { follow: id })).data.follow.organize, "task", "这次不整理只管这一次：之后的新集跟任务");
+    assert.equal((await call(daily, "follow_update", { follow: id, organize: "on" })).data.follow.organize, "on");
+    const back = await call(daily, "follow_update", { follow: id, organize: "task" });
+    assert.equal(back.data.follow.organize, "task");
+    assert.ok(["off", "review", "auto"].includes(back.data.follow.taskOrganize), JSON.stringify(back.data.follow));
+  } finally {
+    await daily.close();
   }
 });

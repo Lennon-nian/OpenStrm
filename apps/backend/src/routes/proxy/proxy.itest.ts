@@ -457,6 +457,43 @@ test("stream 比预解析先到：等它跑完直接用，不重复解析", asyn
     }
   });
 
+test("默认日志级别下正常播一次，看得到「302 到 115 直链」：预解析好的头一次被取走也记，拖进度条的不重复记", async () => {
+    await reset();
+    const lines: string[] = [];
+    const logged = Fastify({ logger: { level: "info", stream: { write: (line: string) => void lines.push(line) } } });
+    await logged.register(proxyPlugin);
+    const headers = { "user-agent": "VLC/3.0" };
+    const seen = () => lines.filter((l) => l.includes('"302 到 115 直链"')).map((l) => JSON.parse(l) as { itemId: string; account: string; ua: string });
+    const info = () => logged.inject({ method: "POST", url: "/emby/Items/item-1/PlaybackInfo?api_key=k", payload: {}, headers });
+    const play = () => logged.inject({ method: "GET", url: "/emby/Videos/item-1/stream.mkv?api_key=k&MediaSourceId=ms-pan", headers });
+    try {
+      await info();
+      await __test_prewarmSettled();
+      assert.equal(seen().length, 0, "只问了 PlaybackInfo，还没有人来取流");
+      assert.equal((await play()).statusCode, 302);
+      assert.deepEqual(seen().map(({ itemId, account, ua }) => ({ itemId, account, ua })), [{ itemId: "item-1", account: "主号", ua: "VLC/3.0" }]);
+      await play();
+      assert.equal(seen().length, 1, "拖一次进度条要一次流，不重复记");
+
+      // 预解析还没跑完就来要流的，同样记一次
+      await reset();
+      resolveDelayMs = 60;
+      await info();
+      assert.match(String((await play()).headers["server-timing"]), /prewarm/);
+      assert.equal(seen().length, 2);
+
+      // 没有预解析、自己现解析的：一次，不多记
+      await reset();
+      resolveDelayMs = 0;
+      await play();
+      await play();
+      assert.equal(seen().length, 3);
+    } finally {
+      resolveDelayMs = 0;
+      await logged.close();
+    }
+  });
+
 test("Infuse 问的 PlaybackInfo 不预解析直链（第二跳换 UA，链是白换的），只预热找路径", async () => {
     await reset();
     const warmed: string[] = [];
@@ -911,8 +948,47 @@ test("System/Info/Public 也换端口：Public 版没有端口字段，Emby 的�
     assert.equal(JSON.parse(lower.body).LocalAddress, "http://192.168.1.2:8091", "小写路径同样命中");
   });
 
+test("8091 在宿主机上映射成了别的端口：给客户端的地址写映射后的那个，8091 在外面没人听", async (t) => {
+  process.env.PLAYER_PORT = "18091";
+  t.after(() => delete process.env.PLAYER_PORT);
+  const res = await app.inject({ method: "GET", url: "/emby/System/Info/Public" });
+  assert.equal(JSON.parse(res.body).LocalAddress, "http://192.168.1.2:18091");
+});
+
 after(async () => {
   setSettings(baseline);
   await app.close();
   emby.close();
+});
+
+// ---- 连不上 Emby ----
+
+test("连不上 Emby：浏览器打开的给一页人话，不露 Emby 的地址；播放器的请求照旧是 JSON 报错", async () => {
+  const before = readAppSettings();
+  // 端口 1 没人听，立刻被拒
+  setSettings({ ...before, emby: { url: "http://127.0.0.1:1", apiKey: "test-key" } });
+  try {
+    const page = await app.inject({ method: "GET", url: "/web/index.html", headers: { accept: "text/html,application/xhtml+xml,*/*;q=0.8" } });
+    assert.equal(page.statusCode, 503);
+    assert.match(String(page.headers["content-type"]), /text\/html/);
+    assert.equal(page.headers["cache-control"], "no-store");
+    assert.match(page.body, /连不上 Emby/);
+    assert.match(page.body, /检查连接/);
+    assert.ok(!page.body.includes("127.0.0.1"), "8091 常常开在公网上，内网地址不能写出去");
+
+    const api = await app.inject({ method: "GET", url: "/Items", headers: { accept: "application/json" } });
+    assert.equal(api.statusCode, 500);
+    assert.match(String(api.headers["content-type"]), /application\/json/);
+  } finally {
+    setSettings(before);
+  }
+});
+
+test("平常的 System/Info/Public 不亮明自己是代理；带「检查连接」那个头来的才亮", async () => {
+  const plain = await app.inject({ method: "GET", url: "/System/Info/Public" });
+  assert.equal(plain.headers["x-openstrm-proxy"], undefined);
+  assert.equal(plain.json().ServerName, "lab");
+  const probed = await app.inject({ method: "GET", url: "/System/Info/Public", headers: { "x-openstrm-check": "1" } });
+  assert.equal(probed.headers["x-openstrm-proxy"], "1");
+  assert.deepEqual(probed.json(), {});
 });

@@ -359,6 +359,8 @@ export const shareFollows = sqliteTable(
     recent: text("recent").notNull().default("[]"),
     /** 整理结果（JSON，ShareFollowOrganized[]）：新文件交给整理时照着用 */
     organized: text("organized").notNull().default("[]"),
+    /** 新集整不整理：null 跟任务设置（老订阅升级后都是它），true 整理，false 不整理 */
+    organize: integer("organize", { mode: "boolean" }),
     /** 上一条链接的分享者 id（115）；空 = 还没拿到，`-` = 问过原链接、它已经没了 */
     sharerId: text("sharer_id").notNull().default(""),
     /** 按片名找新链接的关键词；空着自动取 */
@@ -411,6 +413,8 @@ export const subscriptions = sqliteTable(
     /** 转存后整理：null 跟任务设置 */
     organize: integer("organize", { mode: "boolean" }),
     followId: text("follow_id").notNull().default(""),
+    /** 首选那家找不到时换到设置里的备用网盘；存到哪按设置现算，这里只记这一条换不换。老订阅默认换 */
+    fallback: integer("fallback", { mode: "boolean" }).notNull().default(true),
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
     status: text("status").notNull().default("idle"),
     lastError: text("last_error").notNull().default(""),
@@ -462,6 +466,8 @@ export const organizeRuns = sqliteTable(
     createdAt: integer("created_at").notNull().default(sql`(unixepoch())`),
     startedAt: integer("started_at"),
     finishedAt: integer("finished_at"),
+    /** 清单最近一次被改（秒）；没人改过是空 */
+    editedAt: integer("edited_at"),
   },
   (t) => ({
     taskIdx: index("organize_runs_task_idx").on(t.taskId, t.createdAt),

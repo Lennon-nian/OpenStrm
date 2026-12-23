@@ -8,6 +8,7 @@ import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest }
 import { LRUCache } from "lru-cache";
 import type { EmbyItemLookup } from "../../services/emby/api.js";
 import { clientApiKey, getItemMediaSource, getSyncJobItemPath } from "../../services/emby/api.js";
+import { notePlay } from "../../services/emby/proxy-activity.js";
 import { readSettingsSafe } from "../../services/settings-safe.js";
 import { configRevision } from "../../services/config-revision.js";
 import { clearPathCache, resolveEmbyPath, warmPanPath, type ResolveOptions } from "../../services/resolve/direct-link.js";
@@ -21,7 +22,17 @@ import { toEmby } from "./upstream.js";
  * 没有它的话，客户端每拖一次进度条都要重新走「查 Emby → 查 115 目录 → 换直链」，
  * 起播和 seek 都会明显卡顿。115 的直链和 UA 绑定，所以 UA 必须进 key。
  */
-const linkCache = new LRUCache<string, string>({ max: 2000, ttl: 15 * 60 * 1000 });
+const linkCache = new LRUCache<string, CachedLink>({ max: 2000, ttl: 15 * 60 * 1000 });
+
+interface CachedLink {
+  url: string;
+  account: string;
+  /**
+   * 有人来取走过了。预解析好、头一次被取走的照样记一条「302 到 115 直链」：
+   * 不然正常播一部，默认日志里只有 PlaybackInfo，看不出到底 302 了没有
+   */
+  taken: boolean;
+}
 
 /**
  * 条目查询结果也缓存一份：路由规则要看路径时，裁决在换链之前，
@@ -174,7 +185,7 @@ export function prewarmLink(opts: {
       opts.log.debug({ itemId: opts.itemId, path: opts.item.path, reason: resolved.reason }, "预解析没换到直链，交给 302 自己再试");
       return;
     }
-    linkCache.set(cacheKey, safeLocation(resolved.url));
+    linkCache.set(cacheKey, { url: safeLocation(resolved.url), account: resolved.accountName, taken: false });
     opts.log.info(
       { itemId: opts.itemId, account: resolved.accountName, ua: opts.userAgent, pathMs: resolved.timings.pathMs, pathVia: resolved.timings.pathVia, linkMs: resolved.timings.linkMs },
       "PlaybackInfo 后已预解析直链",
@@ -325,24 +336,31 @@ async function redirectWithLookup(
     return reply.redirect(secondHopLocation(request, apiKey), 302);
   }
 
+  /** 给直链的三条路都从这里出去：顺手记一笔谁在放什么（引导和体检要看）。「下载到设备」不算在放 */
+  const toLink = (url: string) => {
+    if (kind === "item" && !/\/download\b/i.test(request.url)) notePlay(request, itemId);
+    return reply.redirect(url, 302);
+  };
+
+  const fromCache = (link: CachedLink, cache: "hit" | "prewarm") => {
+    const detail = { itemId, account: link.account, ua: userAgent, cache, totalMs: ms(started) };
+    // 每次拖进度条都命中一次，info 太吵，只记头一次
+    if (link.taken) request.log.debug(detail, "302 缓存命中");
+    else request.log.info(detail, "302 到 115 直链");
+    link.taken = true;
+    reply.header("server-timing", serverTiming({ cache, total: ms(started) }));
+    return toLink(link.url);
+  };
+
   const cached = linkCache.get(cacheKey);
-  if (cached) {
-    // 每次拖进度条都命中一次，info 太吵；首次解析那条仍是 info
-    request.log.debug({ itemId, ua: userAgent, totalMs: ms(started) }, "302 缓存命中");
-    reply.header("server-timing", serverTiming({ cache: "hit", total: ms(started) }));
-    return reply.redirect(cached, 302);
-  }
+  if (cached) return fromCache(cached, "hit");
 
   // PlaybackInfo 之后的预解析可能还在跑（客户端紧接着就来要流）：等它，别再解析一遍
   const warming = inflight.get(cacheKey);
   if (warming) {
     await warming;
     const warmed = linkCache.get(cacheKey);
-    if (warmed) {
-      request.log.debug({ itemId, ua: userAgent, totalMs: ms(started) }, "302 等到了预解析的直链");
-      reply.header("server-timing", serverTiming({ cache: "prewarm", total: ms(started) }));
-      return reply.redirect(warmed, 302);
-    }
+    if (warmed) return fromCache(warmed, "prewarm");
   }
 
   // 解析和响应分开：redirect 一旦写了 location 头再抛错，
@@ -377,10 +395,11 @@ async function redirectWithLookup(
     const itemPath: string = item.path;
     if (WEBDAV_DIRECT_PREFIXES.some((p) => itemPath.startsWith(p))) {
       const direct = safeLocation(itemPath);
-      linkCache.set(cacheKey, direct);
+      // 与上游 CachedLink 口径一致：缓存里放对象，后续分片直接命中，不重复解析
+      linkCache.set(cacheKey, { url: direct, account: "webdav-direct", taken: true });
       request.log.info({ itemId, path: itemPath, via: "webdav-direct" }, "WebDAV 白名单命中，302 直通本机地址");
       reply.header("server-timing", serverTiming({ webdav: "hit", total: ms(started) }));
-      return reply.redirect(direct, 302);
+      return toLink(direct);
     }
 
     const resolved = await resolveLink(item.path, userAgent);
@@ -396,7 +415,7 @@ async function redirectWithLookup(
     }
 
     target = safeLocation(resolved.url);
-    linkCache.set(cacheKey, target);
+    linkCache.set(cacheKey, { url: target, account: resolved.accountName, taken: true });
     timing = { ...timing, path: resolved.timings.pathMs, link: resolved.timings.linkMs, total: ms(started) };
     // 带上 UA：直链和它绑定，排查"能起播不能拖动"之类的问题时要看两跳的 UA 是否一致；
     // 分段耗时（查 Emby / 找路径 / 取链 / 总计，毫秒）：起播慢时先看这一行
@@ -410,7 +429,7 @@ async function redirectWithLookup(
   }
 
   reply.header("server-timing", serverTiming(timing));
-  return reply.redirect(target, 302);
+  return toLink(target);
 }
 
 async function handleRedirect(request: FastifyRequest, reply: FastifyReply) {

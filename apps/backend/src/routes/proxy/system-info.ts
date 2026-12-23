@@ -10,7 +10,8 @@
  *    而 115 直链不带 CORS 头，浏览器直接拒绝播放。把那段判断改掉。
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { embyUpstream } from "../../services/emby/api.js";
+import { mappedPlayerPort, proxyPort } from "../../lib/ports.js";
+import { CHECK_HEADER, embyUpstream, PROXY_HEADER } from "../../services/emby/api.js";
 import { fetchUpstream, relayResponse, toEmby } from "./upstream.js";
 
 /**
@@ -55,10 +56,12 @@ export function swapPorts(
   return body;
 }
 
-function proxyPort(request: FastifyRequest): number {
+/** 客户端要连的端口：在宿主机上映射成了别的就是映射后的那个，我们自己听的那个在外面没人听 */
+function clientPort(request: FastifyRequest): number {
+  const mapped = mappedPlayerPort();
+  if (mapped) return mapped;
   const address = request.server.server.address();
-  if (address && typeof address === "object") return address.port;
-  return Number(process.env.PROXY_PORT) || 8091;
+  return address && typeof address === "object" ? address.port : proxyPort();
 }
 
 /**
@@ -75,6 +78,7 @@ function upstreamPort(): number {
 }
 
 async function handleSystemInfo(request: FastifyRequest, reply: FastifyReply) {
+  if (request.headers[CHECK_HEADER]) return reply.header(PROXY_HEADER, "1").send({});
   let upstream: Awaited<ReturnType<typeof fetchUpstream>> | undefined;
   try {
     upstream = await fetchUpstream(request);
@@ -89,7 +93,7 @@ async function handleSystemInfo(request: FastifyRequest, reply: FastifyReply) {
     }
 
     const originPort = Number(body.WebSocketPortNumber ?? body.HttpServerPortNumber ?? 0) || upstreamPort();
-    swapPorts(body, originPort, proxyPort(request));
+    swapPorts(body, originPort, clientPort(request));
 
     return relayResponse(reply, upstream.res, JSON.stringify(body), {
       "content-type": "application/json;charset=utf-8",

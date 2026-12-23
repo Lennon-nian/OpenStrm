@@ -5,16 +5,16 @@ import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { defaultFilter } from "cmdk";
 import {
+  Bookmark,
   CloudDownload,
   Download,
   Edit,
-  FileText,
   Files,
+  FileText,
   FolderOpen,
   FolderTree,
   History,
   KeyRound,
-  Bookmark,
   Link2Off,
   ListChecks,
   LogOut,
@@ -26,8 +26,10 @@ import {
   Rss,
   Search,
   Share2,
+  Stethoscope,
   Sun,
   Telescope,
+  BookOpen,
 } from "lucide-react";
 import type { LibraryHit } from "@openstrm/shared";
 import type { DriveKind, TaskRow } from "@/lib/api";
@@ -40,9 +42,11 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
+import { DOCS } from "@/lib/docs";
 import { DRIVE_FULL_LABEL } from "@/lib/drive";
 import { NAV_GROUPS } from "@/lib/nav";
 import { inputKindOf } from "@/lib/share";
+import { herePath } from "@/lib/site-path";
 import { downloadBackupWithToast } from "@/lib/backup";
 import { startTaskWithToast } from "@/lib/task-start";
 import { checkForUpdate } from "@/lib/update";
@@ -315,6 +319,10 @@ export function CommandPalette({ open, onOpenChange, onOpenShare, onInput, onOpe
                 <Share2 />
                 粘贴分享链接
               </CommandItem>
+              <CommandItem value="播放体检 播不了 没有直链 302 诊断 emby doctor" onSelect={() => run(() => router.push(`/welcome?check=1&from=${encodeURIComponent(herePath())}`))}>
+                <Stethoscope />
+                播放体检
+              </CommandItem>
               <CommandItem value="立即检查更新 update" onSelect={() => run(() => void checkForUpdate())}>
                 <RefreshCw />
                 立即检查更新
@@ -323,6 +331,15 @@ export function CommandPalette({ open, onOpenChange, onOpenShare, onInput, onOpe
                 <Download />
                 下载备份
               </CommandItem>
+            </CommandGroup>
+
+            <CommandGroup heading="帮助">
+              {DOCS.map((d) => (
+                <CommandItem key={d.slug} value={`帮助 文档 说明 help ${d.title} ${d.summary}`} onSelect={() => run(() => router.push(`/docs/${d.slug}`))}>
+                  <BookOpen />
+                  {d.title}
+                </CommandItem>
+              ))}
             </CommandGroup>
 
             <CommandGroup heading="主题">

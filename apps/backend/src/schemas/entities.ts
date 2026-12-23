@@ -98,6 +98,8 @@ export const shareFollowCreateSchema = z.object({
   intervalMinutes: z.number().int().optional(),
   name: z.string().optional(),
   libraryId: z.string().optional(),
+  /** 新集整不整理：null / 不给跟任务，true 整理，false 不整理 */
+  organize: z.boolean().nullable().optional(),
 });
 
 export const shareFollowPatchSchema = z.object({
@@ -113,6 +115,8 @@ export const shareFollowPatchSchema = z.object({
   keyword: z.string().max(100).optional(),
   /** 找新链接（分享不再变的网盘才有意义） */
   find: z.enum(["off", "auto", "ask"]).optional(),
+  /** 新集整不整理：null 跟任务，true 整理，false 不整理 */
+  organize: z.boolean().nullable().optional(),
 });
 
 /** 找到了、等人点头的候选：接受（照它续上）或拒绝（不再提） */
@@ -127,6 +131,12 @@ const airDateSchema = z
   .string()
   .trim()
   .regex(/^(\d{4}-\d{2}-\d{2})?$/, "日期要写成 2026-12-20 这样");
+
+/** 订阅找不到时改存到哪：任务和它下面的子目录 */
+const subscribeFallbackTargetSchema = z.looseObject({
+  taskId: z.string().trim().min(1, "选一个备用任务").max(100),
+  subPath: z.string().max(500, "子目录最多 500 个字").optional(),
+});
 
 /** 订阅弹框要的：作品是哪一部 */
 export const subscribePrepareSchema = z.object({
@@ -146,6 +156,8 @@ export const subscriptionCreateSchema = z.object({
   mode: z.enum(["auto", "ask"]).optional(),
   organize: z.boolean().nullable().optional(),
   followId: z.string().max(100).optional(),
+  /** 首选那家找不到时换不换到设置里的备用网盘；不给是换 */
+  fallback: z.boolean().optional(),
 });
 
 export const subscriptionPatchSchema = z.object({
@@ -157,6 +169,7 @@ export const subscriptionPatchSchema = z.object({
   mode: z.enum(["auto", "ask"]).optional(),
   organize: z.boolean().nullable().optional(),
   followId: z.string().max(100).optional(),
+  fallback: z.boolean().optional(),
   enabled: z.boolean().optional(),
 });
 
@@ -285,8 +298,9 @@ export const settingsPatchSchema = z.looseObject({
   mediaMountPath: z.array(z.string()).optional(),
   emby: z
     .looseObject({
-      url: z.string().optional(),
-      apiKey: z.string().optional(),
+      // 从网页上复制的常带着空白：去掉再存，和「检查连接」验的是同一个值
+      url: z.string().trim().optional(),
+      apiKey: z.string().trim().optional(),
       allowAnonymousRedirect: z.boolean().optional(),
       prewarm: z.boolean().optional(),
       pathMappings: z
@@ -352,7 +366,7 @@ export const settingsPatchSchema = z.looseObject({
     .optional(),
   /** 影库：每天巡检收藏的分享还在不在 */
   library: z.looseObject({ patrol: z.boolean().optional() }).optional(),
-  tmdb: z.looseObject({ apiKey: z.string().optional(), language: z.string().optional() }).optional(),
+  tmdb: z.looseObject({ apiKey: z.string().trim().optional(), language: z.string().optional() }).optional(),
   hdhive: z.looseObject({ apiKey: z.string().optional(), baseUrl: z.string().optional() }).optional(),
   pansou: z
     .looseObject({
@@ -380,6 +394,14 @@ export const settingsPatchSchema = z.looseObject({
         .array(z.string().trim().max(30, "不要的词每个最多 30 个字"))
         .max(50, "不要的词最多 50 个")
         .transform((list) => list.filter((w, i) => w && list.findIndex((x) => x.toLowerCase() === w.toLowerCase()) === i))
+        .optional(),
+      // 首选网盘找不到时换到哪。任务在不在、能不能转存不在这里拦：任务删了设置还留着，订阅那边当没配、界面上说一句
+      fallback: z
+        .looseObject({
+          movie: subscribeFallbackTargetSchema.optional(),
+          tv: subscribeFallbackTargetSchema.optional(),
+          afterHours: z.number().int("等多久要填整数小时").min(0, "等多久不能是负数").max(720, "等多久最多 720 小时（30 天）").optional(),
+        })
         .optional(),
     })
     .optional(),

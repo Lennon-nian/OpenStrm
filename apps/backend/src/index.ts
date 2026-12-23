@@ -37,11 +37,14 @@ import { startUpdateChecks } from "./services/update/service.js";
 import authLoginRoute from "./routes/auth/login.js";
 import authLogoutRoute from "./routes/auth/logout.js";
 import authPasswordRoute from "./routes/auth/password.js";
+import authSetupRoute from "./routes/auth/setup.js";
 
 // CRUD routes
 import accountRoute from "./routes/account/index.js";
 import accountQrcodeRoute from "./routes/account/qrcode.js";
 import settingsRoute from "./routes/settings/index.js";
+import setupGuideRoute from "./routes/setup/index.js";
+import { resumeRewrites } from "./services/setup/sync-queue.js";
 import taskRoute from "./routes/task/index.js";
 import taskHistoryRoute from "./routes/task-history/index.js";
 
@@ -114,9 +117,11 @@ import oauthTokenRoute from "./routes/oauth/token.js";
 // System routes
 import clearDirectoryRoute from "./routes/system/clear-directory.js";
 import healthRoute from "./routes/system/health.js";
+import embyCheckRoute from "./routes/emby/check.js";
 import embyDiagnoseRoute from "./routes/emby/diagnose.js";
 import updateRoute from "./routes/update/index.js";
 import backupRoute from "./routes/system/backup.js";
+import docsRoute from "./routes/docs/index.js";
 
 const app = Fastify({
   loggerInstance: logger,
@@ -162,11 +167,13 @@ await app.register(cronPlugin);
 await app.register(authLoginRoute);
 await app.register(authLogoutRoute);
 await app.register(authPasswordRoute);
+await app.register(authSetupRoute);
 
 // CRUD routes
 await app.register(accountRoute);
 await app.register(accountQrcodeRoute);
 await app.register(settingsRoute);
+await app.register(setupGuideRoute);
 await app.register(taskRoute);
 await app.register(taskHistoryRoute);
 
@@ -216,10 +223,12 @@ await app.register(oauthTokenRoute);
 // System routes
 await app.register(clearDirectoryRoute);
 await app.register(healthRoute);
+await app.register(embyCheckRoute);
 await app.register(embyDiagnoseRoute);
 await app.register(cd2CheckRoute);
 await app.register(updateRoute);
 await app.register(backupRoute);
+await app.register(docsRoute);
 
 // Telegram routes
 import telegramBotRoute from "./routes/telegram/bot.js";
@@ -289,6 +298,12 @@ try {
     resumeInterruptedMetaUploads();
   } catch (err) {
     app.log.warn({ err }, "检查没传完的元数据上传失败");
+  }
+  // 换了 strm 前缀、上次关机前没改完的接着改
+  try {
+    resumeRewrites();
+  } catch (err) {
+    app.log.warn({ err }, "接着改 strm 前缀失败");
   }
   // 老配置只有「源目录」没有挂载根：查一次 115 的默认下载目录换算过来。
   // 不 await：115 被风控时不能拖住启动，推不出来下次启动再试

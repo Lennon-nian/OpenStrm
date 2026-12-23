@@ -10,6 +10,8 @@ export type {
   LifeEventMode,
   PansouSettings,
   SubscribeSettings,
+  SubscribeFallbackSettings,
+  SubscribeFallbackTarget,
   LibrarySettings,
   ProxyPathMapping,
   ProxyRouteAction,
@@ -18,6 +20,7 @@ export type {
   TelegramNotifySettings,
   ThrottleSettings,
   UpdateSettings,
+  TmdbCheckResult,
 } from "./settings.js";
 export type {
   ResourceAction,
@@ -27,6 +30,7 @@ export type {
   ResourceLinkState,
   ResourceSearchResult,
   ResourceSource,
+  PansouFound,
   ResourceStatus,
 } from "./resource.js";
 export type {
@@ -103,6 +107,8 @@ export type {
   Subscription,
   SubscriptionCandidate,
   SubscriptionExamined,
+  SubscriptionFallbackOff,
+  SubscriptionFallbackPlan,
   SubscriptionMediaType,
   SubscriptionMode,
   SubscriptionPhase,
@@ -112,6 +118,7 @@ export type {
   SubscriptionSummary,
   SubscriptionVerdict,
   SubscribePrepare,
+  SubscribePrepareFallback,
   SubscribePrepareSeason,
 } from "./subscribe.js";
 export type {
@@ -167,7 +174,7 @@ export type {
   TaskOrganizeSettings,
 } from "./organize.js";
 export type { UpdateRelease, UpdateState, UpdateStatus } from "./update.js";
-export type { DirectLinkFailure, PlaybackDiagnosis } from "./emby.js";
+export type { DirectLinkFailure, EmbyCheckResult, EmbyDetectResult, EmbyFound, PlaybackDiagnosis } from "./emby.js";
 export type {
   AgentCall,
   AgentInfo,
@@ -210,3 +217,17 @@ export type {
   StrmPosterRef,
   StrmAllPostersResult,
 } from "./strm.js";
+export type {
+  SetupEmby,
+  SetupEmbyInput,
+  SetupEmbyTask,
+  SetupGuide,
+  SetupLibraryInput,
+  SetupLibraryType,
+  SetupMount,
+  SetupOverview,
+  SetupPlay,
+  SetupPlayState,
+  SetupSource,
+  SetupTask,
+} from "./setup.js";

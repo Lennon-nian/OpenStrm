@@ -460,6 +460,32 @@ test("PUT /api/settings 按顶层键合并：只发 emby 不会抹掉 telegram",
   assert.equal(s.telegram?.botToken, "t", "别的页面写的键不能被这次保存盖掉");
 });
 
+test("PUT /api/settings：Emby 的地址和 Key、TMDB 的令牌去掉两头空白再存", async () => {
+  const before = readAppSettings();
+  // 从网页上复制常常带着空白。「检查连接」验的是去掉空白的，存进去的也得是同一个，不然检查说能用、实际 401
+  const res = await call("PUT", "/api/settings", { emby: { url: " http://emby:8096 ", apiKey: " key-12345678\n" }, tmdb: { apiKey: "\tv4-token " } });
+  assert.equal(res.statusCode, 200);
+  const s = readAppSettings();
+  assert.deepEqual([s.emby?.url, s.emby?.apiKey, s.tmdb?.apiKey], ["http://emby:8096", "key-12345678", "v4-token"]);
+  replaceAppSettings(before);
+});
+
+test("PUT /api/settings：Emby 换了地址、Key 还是掩码 → 存着的 Key 不跟过去；同一台的照留，重新填了的照存", async () => {
+  const before = readAppSettings();
+  const save = async (url: string, apiKey: string) => {
+    replaceAppSettings({ ...before, emby: { url: "http://emby:8096", apiKey: "key-12345678" } });
+    assert.equal((await call("PUT", "/api/settings", { emby: { url, apiKey } })).statusCode, 200);
+    return readAppSettings().emby?.apiKey;
+  };
+  const masked = "••••5678";
+  assert.equal(await save("http://evil:8096", masked), "");
+  assert.equal(await save("http://emby:8097", masked), "", "换了端口也是换了地址");
+  assert.equal(await save("", masked), "", "地址清空也算换了");
+  assert.equal(await save("http://EMBY:8096/", masked), "key-12345678", "末尾斜杠、主机名大小写不算换");
+  assert.equal(await save("http://new:8096", "typed-key-9999"), "typed-key-9999");
+  replaceAppSettings(before);
+});
+
 test("PUT /api/settings：类型不对 → 400 VALIDATION", async () => {
   const res = await call("PUT", "/api/settings", { strmExtensions: "not-an-array" });
   assert.equal(res.statusCode, 400);
@@ -527,9 +553,9 @@ test("密钥只给末 4 位；回传掩码值不改真值，空串才清除", as
   const masked = (await call("GET", "/api/settings")).json().emby.apiKey;
   assert.equal(masked, "••••1234");
 
-  await call("PUT", "/api/settings", { emby: { url: "http://newer", apiKey: masked } });
+  await call("PUT", "/api/settings", { emby: { url: "http://new", apiKey: masked, prewarm: false } });
   assert.equal(readAppSettings().emby?.apiKey, "emby-secret-key-1234", "掩码值不能被写进库");
-  assert.equal(readAppSettings().emby?.url, "http://newer", "同一次提交里的其它字段照常更新");
+  assert.equal(readAppSettings().emby?.prewarm, false, "同一次提交里的其它字段照常更新");
 
   await call("PUT", "/api/settings", { emby: { url: "http://newer", apiKey: "" } });
   assert.equal(readAppSettings().emby?.apiKey, "", "空串才是清除");
@@ -553,6 +579,44 @@ test("PUT /api/settings：订阅偏好的不要的词同屏蔽词一个规矩；
   assert.deepEqual(readAppSettings().subscribe, { prefer: "1080p", hdr: "avoid", maxMovieGb: 20, maxEpisodeGb: 2.5, excludeWords: ["韩版", "HC"] });
   for (const bad of [{ prefer: "720p" }, { hdr: "maybe" }, { maxMovieGb: 0 }, { excludeWords: Array.from({ length: 51 }, (_, i) => `w${i}`) }]) {
     assert.equal((await call("PUT", "/api/settings", { subscribe: bad })).statusCode, 400, JSON.stringify(bad));
+  }
+});
+
+test("PUT /api/settings：订阅的备用网盘——电影、剧集各一个任务和子目录，等多久是 0～720 的整数小时", async () => {
+  const fallback = { movie: { taskId: "tq", subPath: "电影" }, tv: { taskId: "tqt" }, afterHours: 0 };
+  const ok = await call("PUT", "/api/settings", { subscribe: { fallback } });
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.deepEqual(readAppSettings().subscribe?.fallback, fallback);
+  // 任务在不在不在这里拦：任务删了设置还留着，订阅那边当没配、界面上说一句
+  assert.equal((await call("PUT", "/api/settings", { subscribe: { fallback: { movie: { taskId: "没有这个任务" } } } })).statusCode, 200);
+  for (const bad of [{ movie: { taskId: "" } }, { movie: { taskId: "tq", subPath: "x".repeat(501) } }, { afterHours: -1 }, { afterHours: 1.5 }, { afterHours: 721 }]) {
+    assert.equal((await call("PUT", "/api/settings", { subscribe: { fallback: bad } })).statusCode, 400, JSON.stringify(bad));
+  }
+});
+
+test("PUT /api/settings：订阅的备用网盘刚配上，已有的订阅下一次提前，不等平时的下一次；存别的设置不动（评审）", async () => {
+  const { insertSubscription, getSubscription, deleteSubscription } = await import("../db/repositories/subscriptions.js");
+  const [tasks, accounts] = [listTasks(), listAccounts()];
+  const task = (id: string, account: string, accountType: string) => ({ id, account, accountType, originPath: id, targetPath: id, strmPrefix: "/mnt" });
+  await call("PUT", "/api/settings", { subscribe: {} });
+  replaceAccounts([{ accountType: "115", name: "sub115", cookie: "UID=1_D1_1; CID=x; SEID=x" }, { accountType: "quark", name: "subq", cookie: "x=1" }]);
+  replaceTasks([task("sub-m", "sub115", "115"), task("sub-q", "subq", "quark")]);
+  const day = 86_400_000;
+  const later = Date.now() + day;
+  insertSubscription({
+    id: "sub-fb", mediaType: "movie", tmdbId: 693134, season: 0, title: "沙丘2", originalTitle: "", year: "2024", posterUrl: "", titles: ["沙丘2"], years: ["2024"], keyword: "", airFrom: "", airTo: "",
+    taskId: "sub-m", subPath: "", mode: "auto", organize: null, followId: "", fallback: true, enabled: true, status: "idle", lastError: "", errorStreak: 0, lastCheckedAt: null, nextCheckAt: later, resumedAt: null,
+    missingNotified: false, examined: [], pending: [], result: null, recent: [], createdAt: Math.floor((Date.now() - 20 * day) / 1000), updatedAt: 0,
+  });
+  try {
+    assert.equal((await call("PUT", "/api/settings", { subscribe: { prefer: "1080p" } })).statusCode, 200);
+    assert.equal(getSubscription("sub-fb")!.nextCheckAt, later);
+    assert.equal((await call("PUT", "/api/settings", { subscribe: { fallback: { movie: { taskId: "sub-q" } } } })).statusCode, 200);
+    assert.ok(getSubscription("sub-fb")!.nextCheckAt <= Date.now(), "等的 1 天早过了：马上找");
+  } finally {
+    deleteSubscription("sub-fb");
+    replaceTasks(tasks);
+    replaceAccounts(accounts);
   }
 });
 

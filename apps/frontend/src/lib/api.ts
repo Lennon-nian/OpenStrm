@@ -22,6 +22,8 @@ import type {
   AppSettings,
   CopyAfterCopy,
   CopyEngine,
+  EmbyCheckResult,
+  EmbyDetectResult,
   LibrarySearchResult,
   LibraryShareHealth,
   LibraryUnit,
@@ -57,7 +59,15 @@ import type {
   Qrcode115Status,
   ResourceCheckResult,
   ResourceSearchResult,
+  PansouFound,
   ResourceStatus,
+  SetupEmby,
+  SetupEmbyInput,
+  SetupGuide,
+  SetupLibraryInput,
+  SetupOverview,
+  SetupPlayState,
+  SetupSource,
   FollowLinkRelation,
   FollowRelinkPreview,
   ShareFollowFind,
@@ -87,6 +97,7 @@ import type {
   UpdateStatus,
   Cd2CheckResult,
   MetaUploadSummary,
+  TmdbCheckResult,
 } from "@openstrm/shared";
 
 /** 改标题弹框：这部作品在 TMDB 上的译名、原名、英文名和别名 */
@@ -644,6 +655,8 @@ export type FollowPatch = Partial<{
   taskId: string;
   subPath: string;
   receiveCode: string;
+  /** 新集整不整理：null 跟任务的设置，true 整理，false 不整理 */
+  organize: boolean | null;
   /** 不再沿用整理结果：新集交给整理时重新识别 */
   clearOrganized: boolean;
   /** 找新链接（分享不会更新的订阅）：off / auto / ask */
@@ -680,6 +693,8 @@ export type SubscribeCreateInput = {
   organize?: boolean | null;
   /** 剧集：续到哪条已有的 115 追更 */
   followId?: string;
+  /** 首选那家（任务那家）找不到时换不换到设置里配的备用网盘；不给是换 */
+  fallback?: boolean;
 };
 export type SubscribePatch = Partial<Omit<SubscribeCreateInput, "mediaType" | "tmdbId" | "season">> & { enabled?: boolean };
 export type SubscribeCheckResult = { subscription: SubscriptionSummary; run: SubscriptionRun | null };
@@ -705,6 +720,12 @@ export interface TelegramBotStatus {
 
 const data = <T>(p: Promise<{ data: T }>): Promise<T> => p.then((r) => r.data);
 
+/** 「自动查找」顺带试试打开管理界面用的这个主机。后端只收主机名和 IPv4：IPv6 打开的就不带，照样试别的几个地址 */
+const detectHost = (): string | undefined => {
+  const { hostname } = window.location;
+  return /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(hostname) ? hostname : undefined;
+};
+
 export const api = {
   auth: {
     login: (username: string, password: string) =>
@@ -717,6 +738,34 @@ export const api = {
     changePassword: (currentPassword: string, newPassword: string, opts: { revokeAgentTokens?: boolean } = {}) =>
       data(axiosInstance.post<{ message: string; revokedAgentTokens?: number }>("/api/auth/password", { currentPassword, newPassword, ...opts })),
     logout: () => data(axiosInstance.post<{ message: string }>("/api/auth/logout")),
+    /** 新装的还没设过管理密码。不用登录就能问 */
+    setupPending: () => data(axiosInstance.get<{ pending: boolean; username: string }>("/api/auth/setup")),
+    /** 第一次设管理密码，设完就是登录状态 */
+    setup: (password: string) => data(axiosInstance.post<{ token: string }>("/api/auth/setup", { password })),
+  },
+
+  /** 首次使用引导和播放体检（app/welcome） */
+  setup: {
+    get: () => data(axiosInstance.get<SetupOverview>("/api/setup")),
+    /** ownLibraries：这几个任务的媒体库自己去 Emby 里建 */
+    guide: (patch: { guide?: Exclude<SetupGuide, "none">; ownLibraries?: string[] }) => data(axiosInstance.post<SetupOverview>("/api/setup/guide", patch)),
+    /** 勾好的目录各建一个任务，排队同步 */
+    library: (input: SetupLibraryInput) => data(axiosInstance.post<SetupOverview>("/api/setup/library", input)),
+    sync: (taskIds: string[]) => data(axiosInstance.post<SetupOverview>("/api/setup/sync", { taskIds })),
+    /** 换一种拿片子的办法；已经生成的 strm 会跟着改，几万个的要等一会儿 */
+    source: (taskIds: string[], source: SetupSource) => data(axiosInstance.post<SetupOverview>("/api/setup/source", { taskIds, source }, { timeout: 180_000 })),
+    emby: () => data(axiosInstance.get<SetupEmby>("/api/setup/emby", { timeout: 60_000 })),
+    /** 连 Emby：拿管理员账号换密钥，或者直接给密钥。成了就存下来 */
+    /** 连上并存好。核对目录和媒体库要再调 emby() */
+    connectEmby: (input: SetupEmbyInput) => data(axiosInstance.post<SetupOverview>("/api/setup/emby", input, { timeout: 60_000 })),
+    createLibraries: (taskIds: string[]) => data(axiosInstance.post<{ created: string[] }>("/api/setup/emby/libraries", { taskIds }, { timeout: 300_000 })),
+    /** 网盘在 Emby 那边挂在哪 */
+    findMounts: (taskIds: string[]) => data(axiosInstance.post<{ found: string[] }>("/api/setup/emby/mounts", { taskIds }, { timeout: 60_000 })),
+    /** 浏览 Emby 那边的目录；空串是最上面一层 */
+    embyDirs: (path: string) => data(axiosInstance.post<DirectoryNode[]>("/api/setup/emby/dirs", { path })),
+    /** waited：页面已经等了多少毫秒 */
+    /** 都是毫秒。waited：页面等了多久；within：只认这么久以内放的 */
+    play: ({ waited, within }: { waited: number; within?: number }) => data(axiosInstance.get<SetupPlayState>("/api/setup/play", { params: { waited: Math.round(waited), within } })),
   },
 
   settings: {
@@ -1094,6 +1143,8 @@ export const api = {
   tmdb: {
     search: (query: string, language?: string, signal?: AbortSignal) =>
       data(axiosInstance.post<TmdbSearchResult[]>("/api/library/tmdb/search", { query, language }, { signal })),
+    /** 设置页的「检查连接」：用表单里还没保存的令牌，是掩码就用库里的 */
+    check: (apiKey: string) => data(axiosInstance.post<TmdbCheckResult>("/api/library/tmdb/check", { apiKey }, { timeout: 30_000 })),
   },
 
   /** 资源搜索（PanSou）：一次搜索分几问——first 出第一屏，more 隔几秒再问把插件补完的拿回来 */
@@ -1114,6 +1165,8 @@ export const api = {
     /** 设置页的「检查连接」：用表单里还没保存的值，密码是掩码就用库里的 */
     status: (input: { baseUrl?: string; username?: string; password?: string }) =>
       data(axiosInstance.post<ResourceStatus>("/api/resource/status", input, { timeout: 20_000 })),
+    /** 「自动查找」：几个常见的地址一起试，没找到是 null */
+    detect: () => data(axiosInstance.post<{ found: PansouFound | null }>("/api/resource/detect", { host: detectHost() }, { timeout: 15_000 })),
   },
 
   hdhive: {
@@ -1166,10 +1219,18 @@ export const api = {
   },
 
   emby: {
+    /** 设置页的「检查连接」：用表单里还没保存的值，Key 是掩码就用库里的 */
+    check: (input: { url: string; apiKey: string }) => data(axiosInstance.post<EmbyCheckResult>("/api/emby/check", input, { timeout: 30_000 })),
+    /** 「自动查找」：几个常见的地址一起试 */
+    detect: () => data(axiosInstance.post<EmbyDetectResult>("/api/emby/detect", { host: detectHost() }, { timeout: 15_000 })),
     /** 起播诊断：会让 Emby 真探测一次、向网盘真要一次直链，PlaybackInfo 慢的要几十秒 */
     // Emby 探测最多等 90 秒，网盘那一段冷的也可能要几十秒：等得比后端的最坏情况长，别让前端先放弃
     playbackDiagnose: (itemId?: string) =>
       data(axiosInstance.post<PlaybackDiagnosis>("/api/emby/playback-diagnose", { itemId }, { timeout: 240_000 })),
+  },
+  docs: {
+    /** 一篇帮助文档的原文（Markdown）。要登录：正文不在静态页里，只从这里来 */
+    get: (slug: string) => data(axiosInstance.get<{ slug: string; markdown: string }>(`/api/docs/${encodeURIComponent(slug)}`)),
   },
   system: {
     clearDirectory: (targetPath: string) =>

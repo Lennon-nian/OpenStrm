@@ -6,10 +6,12 @@ import { parse } from "../../lib/validate.js";
 import { settingsPatchSchema } from "../../schemas/entities.js";
 import { invalidatePublicHost, requestHosts } from "../../plugins/public-host.js";
 import { normalizeHost } from "../../services/oauth/config.js";
+import { sameEmbyServer } from "../../services/emby/api.js";
 import { samePansouServer } from "../../services/pansou/search.js";
 import { assertCurrentPassword } from "../../services/current-password.js";
 import { APPROVAL_OFF_NOTE, approversChanged } from "../../services/oauth/telegram-approval.js";
 import { kickIdentify } from "../../services/library/identify.js";
+import { fallbackSettingsChanged } from "../../services/subscribe/service.js";
 import { applyThrottleSettings, throttleSettings } from "../../services/throttle.js";
 
 export default async function (fastify: FastifyInstance) {
@@ -44,6 +46,10 @@ export default async function (fastify: FastifyInstance) {
     if (patch.pansou && isMasked(patch.pansou.password) && !samePansouServer(patch.pansou.baseUrl, current.pansou?.baseUrl)) {
       patch.pansou = { ...patch.pansou, password: "" };
     }
+    // Emby 同一个规矩。地址清空也算换了：留着一个没有地址的 Key，下次填上别的地址又会跟过去
+    if (patch.emby && isMasked(patch.emby.apiKey) && !sameEmbyServer(patch.emby.url, current.emby?.url)) {
+      patch.emby = { ...patch.emby, apiKey: "" };
+    }
     const next = unmaskSettingsPatch(patch, current);
     // 「在 Telegram 里批准网页客户端」：打开要当前密码；开着的时候换了能批的人（机器人、chat id、白名单加人），
     // 带了密码就照开，没带就自动关掉（见 services/oauth/telegram-approval.ts）
@@ -67,6 +73,8 @@ export default async function (fastify: FastifyInstance) {
     if (patch.throttle) await applyThrottleSettings();
     // 刚配上 / 换了 TMDB：影库里等着认的作品接着认
     if (patch.tmdb) kickIdentify();
+    // 订阅的备用网盘刚配上、换了、等的时间改短了：已有的订阅别等到平时的下一次
+    if (patch.subscribe) fallbackSettingsChanged(current);
     return { message: "ok", ...(approvalOff ? { telegramOAuthApprovalOff: APPROVAL_OFF_NOTE } : {}) };
   });
 }

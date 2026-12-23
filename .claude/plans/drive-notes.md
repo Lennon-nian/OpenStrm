@@ -12,13 +12,18 @@
 - 要兼容网页 cookie 的话：导出改 `webapi.115.com/files/export_dir`，直链改 `proapi.115.com/app/chrome/downurl`（后者 2024 年底被风控过）。
 - 2026-11-02 起有扫码登录（`.claude/plans/115-qrcode-login.md`）：账户弹框里选端扫码，保存时 A1 cookie 会被拒。
 
+### cookie 过期了，列分享照样成（2026-12-21 真机，夸克一样）
+
+- 拿编的 cookie 试：115（`swsgklr3z1r`）、夸克（`afdc3900eced`）的分享都列得出来；碰自己的网盘才报登录失效——115 是 errno 990001（`/files/getid`），夸克是 31001「require login [guest]」。
+- 所以「打开分享成了」不说明账号是好的（账号状态按 `list` / `receive` 分开记就是为这个），登录过期要到建目录、转存那一步才撞上。测试里用 `FakeDrive.loginExpired` 演；`failWith` 连分享都打不通，是风控的样子。
+
 ### 扫码登录（2026-11-02 真机）
 
 - 四步接口（qrcodeapi 的 token / qrcode 图 / get/status，passportapi 的 login/qrcode）都认 alipaymini、wechatmini 这类小程序端；换到的 cookie（UID 中段 R2 / R1）能过 `android/2.0` 的导出目录树和取直链，不同端互不顶线。
 - `get/status/` 是长轮询：第一次立刻回 0，之后没变化会挂 30 秒以上才回。超时要当「没变化」处理、别当错误：前后端都按 30 秒放弃时面板就卡死在「查不到扫码状态」。
 - 换 cookie 回「IP登录异常」会封到第二天零点（p115client 的提醒），一次登录把要验的都验掉，别反复登。
 - 2026-12-11 探测脚本扫码（支付宝小程序端），二维码出来后一直没扫：查状态的长轮询每次挂约 31 秒，回 `state` 为真、`data` 是空对象 `{}`（没有 `status`），连着 10 次都这样；5 分 13 秒起改成回 `state` 假、message「key invalid」，二维码就此作废，不是 10 分钟。
-  - `cloud-115/qrcode.ts` 的 `poll`：前一种按 `Number(data.status)` 得 NaN，走 `default` 抛「认不出的状态」；后一种只认「过期 / 失效」，「key invalid」也抛错。`Qrcode115Panel.tsx` 收到错误就显示「出错了」并丢掉这张二维码。所以账户页扫码超过约 30 秒没扫就会失败。`QRCODE_SESSION_TTL_MS` 是 10 分钟，也比实际的 5 分钟左右长。还没修。
+  - `cloud-115/qrcode.ts` 的 `poll`：前一种按 `Number(data.status)` 得 NaN，走 `default` 抛「认不出的状态」；后一种只认「过期 / 失效」，「key invalid」也抛错。`Qrcode115Panel.tsx` 收到错误就显示「出错了」并丢掉这张二维码。所以账户页扫码超过约 30 秒没扫就会失败。`QRCODE_SESSION_TTL_MS` 是 10 分钟，也比实际的 5 分钟左右长。2026-12-16 修了：空 `data` 当没变化，「key invalid」当过期；会话时长没动，到点 115 自己会回「key invalid」。同日真机验过：二维码放了 102 秒、115 空挂 3 次之后再扫，照样登录成功；一直不扫的空挂 10 次，320 秒变「已过期」。
 
 ### 导出目录树的根从父目录开始（2026-09-08）
 
@@ -148,6 +153,12 @@
 - 资源频道里同一个链接从「更至 EP11」一路发到「更至 EP18」。链接也会死：分享者取消了的，换 stoken 时回 HTTP 404、code 41012「好友已取消了分享」，然后换个新链接接着发。这次探的 5 个链接里有 2 个（`efb4aae49812`、`2e614e82f41c`）是这样。
 - 41012 当时认不成「分享没了」：不在 `services/quark/share.ts` 的 `SHARE_GONE_CODES` 里，「好友已取消了分享」这句也对不上 `SHARE_GONE_MESSAGE`（它要「分享」在「取消」前面），追更碰上会一直按普通错误退避重试、不会转成已失效。同日修了（`follow-115.md` 的第 0 步）：码加进去，正则补上「取消」在前的写法。
 
+### 发分享的人被封：41031，HTTP 403（2026-12-21 真机）
+
+- 订阅找备用网盘时，资源频道里一条夸克分享（`487b0aea9b87`，帖子「末日地堡 第三季」）换 stoken 回 HTTP 403、code 41031「分享者用户封禁链接查看受限」。是这条分享不能看了，和我们的账号没关系；同一轮里别的分享照样打得开。
+- 当时认错了：41031 不在 `SHARE_GONE_CODES` 里，这句话也对不上 `SHARE_GONE_MESSAGE`，于是还是带 403 的 `QuarkError`；`QuarkProvider.classifyError` 见 403 就回 `blocked`，整个夸克账号在账号状态里被标成「被风控」、发账号告警，订阅那一轮也停了。同日修了：码加进去，正则补上「分享者…封禁」「链接查看受限」（`share.itest.ts`「发分享的人被封了…」）。
+- 教训：夸克的分享级错误码一律进 `SHARE_GONE_CODES`。漏一个就是 403 / 4xx 的普通错误，会被当成账号问题。
+
 ### 302 的路（2026-09-16）
 
 - Cookie 模式的直链取文件必须带 Cookie + Referer + 同一 UA，所以原片不能 302，只能代理中转；转码流（`file/v2/play/project`）可以 302 但画质有损。
@@ -170,6 +181,27 @@
 - `scripts/lab.mjs emby up|main|down` 起一次性 Emby 环境（转给 `scripts/emby-lab.sh`，端口换成 8097，不和自己常跑的 8096 撞）。真 Emby 的响应形状（`MediaSource.Id` 的 `mediasource_` 前缀、strm 条目的 Container、PlaybackInfo 默认给 TranscodingUrl）假 Emby 验不出来。
 - 用浏览器验播放前先查 `document.visibilityState`：后台 / 隐藏标签页里 Chrome 推迟加载媒体元素，播放器转圈、代理日志里没有流请求，不是代理的问题。hidden 时改用页面里 `fetch(url, {redirect: "manual"})` 看是否 302，再 `curl` 带浏览器 UA + Referer + `Sec-Fetch-Dest: video` 取直链。
 - PlaybackInfo 要带 DeviceProfile 才能看出 `SupportsDirectPlay` / `DirectStreamUrl` 指向哪。
+- strm 指向 Emby 读不到的路径（2026-12-16，官方镜像 4.9.3，直链换成本机假 CDN）：走代理照样能播能拖，但 Emby 自己不知道片长，联网刮削、nfo 里的 `<runtime>` 都补不上。续播看播放器：`/Sessions/Playing/Progress` 里带 `RunTimeTicks` 的记得住，片长还会存到条目上，之后别的播放器也正常；只在开始 / 停止那条里带不算。**Emby 网页版一条都不带，一停就记成「已看完」**，拿它验续播会误以为谁都不行。strm 写成会 302 的 http 地址没有这个问题：ffprobe 跟着跳、探得出流和片长，客户端直连 Emby 端口也能播。
+- Emby 服务端自己取 http strm 时**不带 User-Agent**，ffprobe 带的是 `Lavf/59…`（同上）。115 直链和 UA 绑定，不带 UA 的换出来能不能用还没在真 115 上验。
+- 只凭 API Key 能做的（同上）：`/Environment/DirectoryContents` 列 Emby 那边的目录，`/Environment/ValidatePath` 看目录在不在（204 / 404），`POST /Library/VirtualFolders` 建媒体库。建库要自己把 `/Libraries/AvailableOptions` 里默认启用的刮削器填进 `TypeOptions`，不填就一个都不启用。
+
+- Emby 的目录和媒体库接口（2026-12-16，官方镜像 4.9.3，API Key）：
+  - `/Environment/Drives` 列出它那边所有挂载点（容器里就是 compose 里挂的那几个），要在 Emby 那边找目录先看它，别从 `/` 一层层列：里面挂着网盘的话，每列一层就是一次网盘请求。
+  - `DirectoryContents` 对不存在的目录、对文件都回 404；名字带点开头的文件也列得出来。
+  - 建库：目录不存在回 400「The specified path does not exist」；**重名不拦**，列表里会有两个一样的；混合类型是不带 `collectionType`。`AvailableOptions` 里有 `DefaultLibraryOptions`，`TypeOptions` 已经按默认勾好，直接拿来用；里面默认开着「Image Capture」，会为了截图去读片子。
+  - 往已有的库里加目录（`/Library/VirtualFolders/Paths`）要传库的 Guid，只传名字回 500。
+  - `POST /Users/AuthenticateByName` 密码错、没这个人都是 401，一个说法；登录换 `/Auth/Keys` 之后退掉会话，密钥照样能用。
+  - `/Sessions` 里拿 API Key 发的请求也算一个会话，`DeviceId` 就是服务器自己的 Id。
+  - 没起过名字的 Docker 版，`ServerName` 就是容器 id（12 位十六进制），别原样念给人听（2026-12-17）。
+- Emby 的启动和设置向导（2026-12-17，官方镜像 4.9.3 和 4.10.3，两个版本一样）：
+  - 启动中所有接口回 `503`，正文是「Emby Server is loading. Please try again shortly.」；更早有一小段是连不上或者空的 500。
+  - 没设过的，`/Startup/*` 不用登录就能用；走完 `/Startup/Complete` 就要登录了（401）。看 `GET /Startup/Configuration` 通不通就知道设没设过。
+  - `POST /Startup/Configuration` 只存 `UICulture`，刮削语言和地区写了也不存，要在建库时按库给。
+  - **不调 `/Startup/RemoteAccess` 的话自动端口映射（`EnableUPnP`）是开的**，会去路由器上开端口。用接口走向导的要明着关。
+  - `/Startup/User` 能反复调，以最后一次为准。
+  - 官方镜像默认用 uid 2 跑，root 建的目录它读得到写不进。身份用环境变量 `UID` / `GID` / `GIDLIST` 给，它自己会改 `/config` 的归属。
+- **纯三位数的文件名会被拆成「季 + 两位集号」**（2026-12-20，用户的 Emby，只读看的日志和 TMDB 缓存）：`Season 01/172 4K.mkv` 被当成第 1 季第 72 集，入库 34 秒后去 TMDB 查的就是 `season/1/episode/72`；161–171 整理前也被认成 61–71。整理成 `S01E172` 就对了。追更把原名新集放进已经整理好的季目录时最容易撞上。
+- 本机常驻着别的 Emby（8096）时，OpenStrm 的自动查找和代理默认回源都会碰到它。实验前在进程里把 8096 转走：预加载里改 `net.Socket.prototype.connect`，比改 fetch 管用，代理回源用的不是 fetch。
 
 ## 实验环境的通用做法
 
@@ -183,6 +215,13 @@
 - 只看界面、不碰真网盘：`lab.mjs db --empty` 再 `up --fake`，预加载是 `apps/backend/src/test/lab/fake-world.ts`（FakeDrive 加一套配好的分享、TMDB、搜索结果、海报）。场景不够就往它的几张表里加；只这一次用的写个预加载，`up --fake --import <文件>`。
 - 浏览器冒烟不用等扩展连上：`lab.mjs shot` 截一页，多步的引 `scripts/lab/browser.mjs`，用法和坑写在那个文件开头。扩展操作的窗口在后台时，定时器会变慢、点击常到不了页面，无头 Chrome 没这两样。
 - 自己的 `next dev` 开着时别在同一份代码里跑 `pnpm build:frontend`：会盖掉它的 `.next`，页面全黑，只能重启 dev。
+
+### macOS 的 Docker 里，本地名字的两种写法（2026-12-17）
+
+- macOS 的盘不分大小写，也不分 é 的两种 Unicode 写法（合成的一个字符 / 字母加符号），名字留着先建的那种。Docker Desktop 的共享目录照搬这个行为，写法原样进出。
+- 在容器里用另一种写法碰过一次**目录**（`stat`、`mkdir -p`、读写里面的文件都算），下一次用原名列它必报一次 `ENOENT`，再列就好。目录改名成带重音的新名字之后头一次列也是。目录改名成自己的另一种写法报 `EINVAL`，文件则是返回成功但什么都没变。
+- 所以：从网盘的名字开本地文件要先过 `strm/local-names.ts`；列目录用 `lib/fs.ts` 的 `listDirents`。
+- **宿主机上跑测试测不出这些**，只有容器挂 macOS 目录才有。动到本地文件名、列目录、改名的，按 unicode-names.md「测试」里的办法把用例在容器里再跑一遍。
 
 ### 直链 403 先查 UA（2026-11-05）
 

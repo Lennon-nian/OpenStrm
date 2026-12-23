@@ -37,7 +37,8 @@ import { checkCopyDstDir, copyBlockerFor, copyOptionsFor, joinPath, normTargetDi
 import { isSafeItemName } from "../../strm/share-strm.js";
 import { normalizeSubPath } from "../../strm/naming.js";
 import { hasScope, hasToolset } from "../access.js";
-import { REMOTE_READ, ToolError, confirmFirst, defineTool } from "../define.js";
+import { confirmFirst } from "../confirm.js";
+import { REMOTE_READ, ToolError, defineTool } from "../define.js";
 import { fmtTime, openInUi, page } from "../format.js";
 import { JOB_RETENTION_MS, latestJob, startJob, viewJob, waitForJob, type Job, type JobView } from "../jobs.js";
 import { resolveTask, taskBrief } from "../resolve.js";
@@ -320,6 +321,8 @@ export const driveArchiveCleanTool = defineTool({
     // 确认框里只说几条、进回收站，不放网盘里的名字（常常来自别人的分享）；paths 先归一，重复的、父目录带着的不多算
     let paths: string[] | undefined;
     let count: number;
+    // 清空整个归档的，确认完之前又归档进来别的，就不是用户点头的那一批了
+    let seen = "";
     try {
       if (args.paths) {
         paths = uniqueArchivePaths(args.paths);
@@ -329,11 +332,15 @@ export const driveArchiveCleanTool = defineTool({
         // 空的不用问、也不用开作业：和删完的结果一个形状
         if (listing.items.length === 0) return { state: "done", ...cleanView({ done: 0, archiveDir: listing.archiveDir, items: [] }, task) };
         count = listing.items.length;
+        seen = listing.items.map((i) => i.name).join("\n");
       }
     } catch (err) {
       throw cleanError(err);
     }
-    confirmFirst(ctx, `从网盘上删掉「${taskBrief(task).label}」归档目录里的 ${count} 项${args.all ? "（清空整个归档）" : ""}：115 / 夸克进回收站，不可逆。`);
+    confirmFirst(ctx, `从网盘上删掉「${taskBrief(task).label}」归档目录里的 ${count} 项${args.all ? "（清空整个归档）" : ""}：115 / 夸克进回收站，不可逆。`, {
+      page: "「strm 管理」页点「工具」里的「清理归档」",
+      path: strmUiPath(task),
+    }, seen);
     const job = startJob("drive_archive_clean", `清理 ${task.account} · ${task.originPath} 的归档，${count} 条`, async (report) => {
       try {
         // 不传请求的 signal：客户端断开只是不等了，删到哪算哪，再调一次会说哪些已经不在
@@ -511,7 +518,8 @@ export async function organizeHandoff(
   return {
     runId: run.id,
     state: run.status,
-    mode: mode === "auto" ? "把握大、没冲突的会直接执行，其余留给人确认" : "做好后等人确认",
+    // 按建出来的那条说：追更设了整理、带着沿用提示的那组是直接执行，和调用方估的不一定一样
+    mode: (run.mode === "auto" || run.mode === "review" ? run.mode : mode) === "auto" ? "把握大、没冲突的会直接执行，其余留给人确认" : "做好后等人确认",
     next: canOrganize ? `用 organize_status(run: "${run.id}", waitSeconds: ${MAX_WAIT_SECONDS}) 等清单做好，再用 organize_detail 看` : inUi,
     ...openInUi(organizeUiPath(run.id)),
   };
@@ -767,7 +775,12 @@ export const shareSaveTool = defineTool({
     dirId: z.string().max(200).optional().describe("itemIds 所在的分享子目录 id；不填是分享的根"),
     follow: z.boolean().optional().describe("顺手建追更订阅，默认不建"),
     followIntervalMinutes: z.number().int().min(30).max(10080).optional().describe("追更检查间隔（分钟），30 到 10080，不填用默认值"),
-    organize: z.boolean().optional().describe("转存完整理：true 这次一定整理（任务设了自动整理就直接执行，否则生成待确认的清单）；false 这次不整理；不填按任务的设置"),
+    organize: z
+      .boolean()
+      .optional()
+      .describe(
+        "转存完整理：true 这次一定整理（任务的自动整理是直接执行的就直接执行，否则生成待确认的清单）；false 这次不整理；不填按任务的设置。带 follow 时 true 也管之后追更来的新集（新集都在这次整理沿用的范围里就直接执行）；false 只管这一次，之后的新集跟任务，想让追更一直不整理用 follow_update",
+      ),
     force: z.boolean().optional().describe("同样的内容刚转存过也再存一份，默认 false"),
     copy: z
       .boolean()
@@ -870,6 +883,9 @@ export const shareSaveTool = defineTool({
         subPath,
         intervalMinutes: args.followIntervalMinutes,
         ...(name ? { name } : {}),
+        // 这次说了整理的，之后追更来的新集也整理（追更页、follow_update 能改）；说了不整理的只管这一次，
+        // 记成不整理的话以后每一集都原名放着（Emby 会认错集数），任务开着自动整理也不管
+        organize: args.organize === true ? true : null,
       });
     };
 
@@ -1229,7 +1245,7 @@ export const offlineCancelTool = defineTool({
       );
     }
     // 确认框里只说个数：任务名来自种子 / 链接，是第三方内容
-    if (deleteFiles) confirmFirst(ctx, `取消 ${hashes.length} 个 115 云下载任务，并删掉它们下载到网盘里的文件。`);
+    if (deleteFiles) confirmFirst(ctx, `取消 ${hashes.length} 个 115 云下载任务，并删掉它们下载到网盘里的文件。`, { page: "「云下载」页", path: "/offline" });
     const res = await removeOfflineTasks(args.account?.trim() || undefined, hashes, deleteFiles);
     const dropped = res.followupsDropped;
     return {

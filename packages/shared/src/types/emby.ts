@@ -53,3 +53,26 @@ export interface PlaybackDiagnosis {
   };
   totalMs: number;
 }
+
+/** 设置页 Emby 一节的「检查连接」：地址和 API Key 各自成败。认出那头是 Emby 才会把 Key 发过去 */
+export interface EmbyCheckResult {
+  address: { ok: boolean; message: string };
+  key: { ok: boolean; message: string };
+  /** 认出是哪台 Emby；地址不通就没有 */
+  server?: { name: string; version: string };
+}
+
+/** 「自动找」认出来的一个 Emby */
+export interface EmbyFound {
+  url: string;
+  name: string;
+  version: string;
+  /** 刚装好、还没设过管理员的 */
+  fresh: boolean;
+}
+
+export interface EmbyDetectResult {
+  found: EmbyFound[];
+  /** 有一台 Emby 的进程起来了、还在加载：过几秒再找就有 */
+  starting: boolean;
+}

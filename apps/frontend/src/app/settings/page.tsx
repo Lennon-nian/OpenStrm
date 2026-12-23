@@ -11,9 +11,10 @@ import { Button } from "@/components/ui/button";
 import { SwitchRow } from "@/components/switch-row";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { toast } from "sonner";
-import { Loader2, PlugZap, Settings as SettingsIcon } from "lucide-react";
+import { Loader2, PlugZap, Search, Settings as SettingsIcon } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
+import { DocLink } from "@/components/doc-link";
 import { FormSkeleton } from "@/components/loading";
 import { api } from "@/lib/api";
 import { downloadBackupWithToast } from "@/lib/backup";
@@ -25,14 +26,34 @@ import { MountSection } from "./components/MountSection";
 import { CopySection } from "./components/CopySection";
 import { tidyMounts } from "@/lib/mount-layer";
 import { gbLimitOk } from "@/lib/subscribe";
+import { embyKeyDropped } from "@/lib/emby";
+import { hashId } from "@/lib/site-path";
 import { OrganizeSection } from "./components/OrganizeSection";
 import { UpdateSection } from "./components/UpdateSection";
 import { TmdbCacheButton } from "./components/TmdbCacheButton";
+import { TmdbCheck } from "./components/TmdbCheck";
+import { EmbyConnection } from "./components/EmbyConnection";
+import { CheckLines } from "./components/check-lines";
+import { ComposeSnippet } from "./components/ComposeSnippet";
 import { AgentSection } from "./components/AgentSection";
 import { PathMappingsEditor, RouteRulesEditor } from "./components/EmbyProxyRules";
 import { PlaybackDiagnoseButton } from "./components/PlaybackDiagnoseButton";
 import { SectionNav, type Section } from "./components/SectionNav";
 import { SubscribeSection } from "./components/SubscribeSection";
+
+/** 带网页的那个 PanSou 镜像：自带一批 TG 频道和插件，起来就能搜。容器里听 80，同一份 compose 里地址就是 http://pansou */
+const PANSOU_COMPOSE = `services:
+  pansou:
+    image: ghcr.io/fish2018/pansou-web:latest
+    restart: unless-stopped
+    volumes:
+      - pansou-data:/app/data
+    # 国内要搜 TG 频道得配代理，只用插件可以不配
+    # environment:
+    #   - PROXY=socks5://192.168.1.10:7890
+
+volumes:
+  pansou-data:`;
 
 /** 右侧导航的顺序就是页面顺序；id 对应各 section 上的锚点 */
 const SECTIONS: Section[] = [
@@ -532,7 +553,7 @@ export default function SettingsPage() {
   // 加载期间这里是骨架屏，浏览器自己那次跳转找不到目标，于是停在顶部
   useEffect(() => {
     if (loading) return;
-    const id = decodeURIComponent(window.location.hash.slice(1));
+    const id = hashId(window.location.hash);
     if (id) document.getElementById(id)?.scrollIntoView();
   }, [loading]);
 
@@ -545,8 +566,11 @@ export default function SettingsPage() {
     key: "",
     result: null,
   });
+  /** 「自动查找」：missed 是找过了、没找到 */
+  const [pansouLook, setPansouLook] = useState<"idle" | "looking" | "missed">("idle");
   const pansouKey = JSON.stringify([values.pansou?.baseUrl, values.pansou?.username, values.pansou?.password]);
   const checkPansou = async () => {
+    setPansouLook("idle");
     const v = form.getValues("pansou");
     const key = JSON.stringify([v.baseUrl, v.username, v.password]);
     setPansouCheck({ checking: true, key, result: null });
@@ -558,6 +582,15 @@ export default function SettingsPage() {
     }
   };
   const pansouResult = pansouCheck.key === pansouKey ? pansouCheck.result : null;
+  const findPansou = async () => {
+    setPansouLook("looking");
+    const { found } = await api.resource.detect().catch(() => ({ found: null }));
+    setPansouLook(found ? "idle" : "missed");
+    if (!found) return;
+    form.setValue("pansou.baseUrl", found.url, { shouldDirty: true, shouldValidate: true });
+    toast.success("找到了 PanSou，地址已填上，保存后生效");
+    await checkPansou();
+  };
   /** health 回来了（带着插件、频道数）但 ok 是 false：连上了，是登录那一步没过 */
   const pansouReached = pansouResult ? pansouResult.plugins !== undefined || pansouResult.channels !== undefined : false;
 
@@ -581,6 +614,8 @@ export default function SettingsPage() {
     values.pansou?.password === saved?.pansou?.password &&
     Boolean(values.pansou?.baseUrl?.trim()) &&
     pansouServer(values.pansou?.baseUrl) !== pansouServer(saved?.pansou?.baseUrl);
+
+  const embyKeyGone = embyKeyDropped(saved?.emby, values.emby ?? {});
 
   if (loading) {
     return (
@@ -750,7 +785,7 @@ export default function SettingsPage() {
                     <FormItem>
                       <FormLabel>Emby URL</FormLabel>
                       <FormControl>
-                        <Input placeholder="http://host.docker.internal:8096" {...field} />
+                        <Input placeholder="http://192.168.1.10:8096" {...field} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -772,11 +807,22 @@ export default function SettingsPage() {
                           placeholder="xxxxxxxxxxxxxxxx"
                         />
                       </FormControl>
-                      <FormDescription className="text-xs">改动即替换，清空即删除</FormDescription>
+                      {embyKeyGone ? (
+                        <p className="text-xs text-warning">
+                          {embyKeyGone === "moved" ? "地址改了：存着的 Key 不会发给新地址，保存时会清掉，重新填一遍" : "地址清空了：保存时存着的 Key 会一起清掉"}
+                        </p>
+                      ) : (
+                        <FormDescription className="text-xs">在 Emby 管理后台的「API 密钥」里新建。改动即替换，清空即删除</FormDescription>
+                      )}
                     </FormItem>
                   )}
                 />
               </div>
+              <EmbyConnection
+                url={values.emby?.url ?? ""}
+                apiKey={values.emby?.apiKey ?? ""}
+                onPick={(url) => form.setValue("emby.url", url, { shouldDirty: true, shouldValidate: true })}
+              />
               <FormField
                 control={form.control}
                 name="emby.allowAnonymousRedirect"
@@ -870,6 +916,7 @@ export default function SettingsPage() {
                   )}
                 />
               </div>
+              <TmdbCheck apiKey={values.tmdb?.apiKey ?? ""} />
               <TmdbCacheButton />
             </section>
 
@@ -975,6 +1022,11 @@ export default function SettingsPage() {
                   {pansouCheck.checking ? <Loader2 className="size-4 animate-spin" /> : <PlugZap className="size-4" />}
                   检查连接
                 </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => void findPansou()} disabled={pansouLook === "looking"} title="把几个常见的地址挨个试一遍，找到就填上">
+                  {pansouLook === "looking" ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
+                  自动查找
+                </Button>
+                {pansouLook === "missed" && <CheckLines lines={[{ tone: "warn", text: "没找到。PanSou 在别的机器上、或者改过端口的，手动填" }]} />}
                 {pansouResult && (
                   <>
                     <StatusBadge
@@ -992,9 +1044,11 @@ export default function SettingsPage() {
                   </>
                 )}
               </div>
-              <p className="text-xs text-muted-foreground">
-                还没有的话：README「资源搜索」一节有 docker compose 片段，带网页的 PanSou 镜像自带一批 TG 频道和插件，起来就能搜（纯接口的镜像要自己配，裸起几乎搜不到东西）；国内要搜 TG 频道得给它配代理（PROXY），只开插件也能用。网上的公共实例有限流、说关就关，不建议长期用。
-              </p>
+              <ComposeSnippet title="还没有 PanSou？用 docker compose 起一个" code={PANSOU_COMPOSE}>
+                <p>
+                  起好之后点上面的「自动查找」，地址会填成 http://pansou。连 Emby 一起装的那份 compose 里已经有它了，不用合：在 .env 里写 COMPOSE_PROFILES=search 再起一次就行。这个带网页的镜像自带一批 TG 频道和插件，起来就能搜；纯接口的镜像要自己配，裸起几乎搜不到东西。网上的公共实例有限流、说关就关，不建议长期用。
+                </p>
+              </ComposeSnippet>
             </section>
 
             <section id="subscribe" className="scroll-mt-20 space-y-4 rounded-xl border bg-card p-6">
@@ -1148,7 +1202,8 @@ export default function SettingsPage() {
                         </InputGroup>
                         <FormDescription className="text-xs">
                           claude.ai、ChatGPT 这类网页客户端从它们的服务器连过来，要一个公网 https 地址并走 OAuth 授权。多数人就填平时从外网打开这个界面的地址
-                          {pageOrigin ? "（点「用当前地址」）" : "，并打开下面的「这个域名也用来打开管理界面」"}；给智能体单独开子域名的配法见 README
+                          {pageOrigin ? "（点「用当前地址」）" : "，并打开下面的「这个域名也用来打开管理界面」"}；给智能体单独开子域名的，看
+                          <DocLink section="agentSubdomain">这里的配法</DocLink>
                         </FormDescription>
                         {sharedNote === "auto" && (
                           <p className="text-xs text-muted-foreground">
@@ -1162,7 +1217,8 @@ export default function SettingsPage() {
                         )}
                         {portOf(values.agent.publicBaseUrl) && (
                           <p className="text-xs text-warning">
-                            带端口（:{portOf(values.agent.publicBaseUrl)}）的地址 claude.ai 连不上：它的服务器只往 443 端口连。443 被封的可以用 Cloudflare Tunnel，见 README。
+                            带端口（:{portOf(values.agent.publicBaseUrl)}）的地址 claude.ai 连不上：它的服务器只往 443 端口连。443 被封的可以用 Cloudflare Tunnel，
+                            <DocLink section="webClients">看怎么配</DocLink>
                           </p>
                         )}
                         <FormMessage />
@@ -1179,7 +1235,10 @@ export default function SettingsPage() {
                           label="这个域名也用来打开管理界面"
                           description={
                             field.value ? (
-                              `一个域名共用：${host ?? "这个域名"} 照常打开管理界面，智能体也从这里连。管理界面在公网上：密码要够长，放在反代 / Tunnel 后面要设 TRUST_PROXY；想再加一层可以套 Cloudflare Access（智能体的几个路径要放行，见 README）`
+                              <>
+                                一个域名共用：{host ?? "这个域名"} 照常打开管理界面，智能体也从这里连。管理界面在公网上：密码要够长，放在反代 / Tunnel 后面要设 TRUST_PROXY；想再加一层可以套 Cloudflare
+                                Access，智能体的几个路径要放行，<DocLink section="webClients">看怎么配</DocLink>
+                              </>
                             ) : host && host === pageHost ? (
                               <span className="text-destructive">
                                 关着的话保存会被拒：你现在就是用 {host} 打开的管理界面，关掉后它会被挡在外面。要让这个域名只给智能体用，换局域网地址打开管理界面再关
