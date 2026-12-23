@@ -148,6 +148,27 @@ export type StartTaskResult = {
 
 export type DriveKind = "115" | "quark" | "openlist" | "cd2";
 
+/** 115-media-hub 的跨盘复制任务 */
+export interface CrossDriveJob {
+  id: number;
+  title: string;
+  source_provider: string;
+  target_provider: string;
+  source_file_id: string;
+  source_is_dir?: boolean;
+  source_path: string;
+  target_path: string;
+  filename: string;
+  file_size: number;
+  status: string;
+  status_detail?: string;
+  progress_percent?: number;
+  phase?: string;
+  result_json?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 /** CloudDrive2「检查连接」带的东西，见 api.cd2.check */
 export interface Cd2CheckDraft {
   /** 账户页里 CD2 账号的名字 */
@@ -939,6 +960,8 @@ export const api = {
       name?: string;
       organize?: boolean;
       copy?: boolean;
+      /** 转存完把夸克条目顺带复制到 115（交给 115-media-hub） */
+      copyTo115?: boolean;
       /** 这次复制到 OpenList 里的哪个目录：只能是任务上 / 设置页的目标目录或它们下面的（界面上没有入口，REST / 智能体用） */
       copyDstDir?: string;
     }) => data(axiosInstance.post<ShareReceiveResult>("/api/share", { action: "receive", ...body }, { timeout: 180_000 })),
@@ -1227,6 +1250,33 @@ export const api = {
     // Emby 探测最多等 90 秒，网盘那一段冷的也可能要几十秒：等得比后端的最坏情况长，别让前端先放弃
     playbackDiagnose: (itemId?: string) =>
       data(axiosInstance.post<PlaybackDiagnosis>("/api/emby/playback-diagnose", { itemId }, { timeout: 240_000 })),
+  },
+  /** 夸克→115 跨盘复制（对接独立容器 115-media-hub） */
+  crossdrive: {
+    status: () =>
+      data(
+        axiosInstance.get<{
+          ok: boolean;
+          available: boolean;
+          quarkReady: boolean;
+          target115Ready: boolean;
+          reason?: string;
+        }>("/api/crossdrive/status"),
+      ),
+    jobs: (limit = 50) =>
+      data(
+        axiosInstance.get<{
+          ok: boolean;
+          jobs: CrossDriveJob[];
+          counts?: Record<string, number>;
+        }>(`/api/crossdrive/jobs?limit=${limit}`),
+      ),
+    create: (body: { taskId?: string; sourceFileId?: string; path?: string; isDir?: boolean; targetDirId?: string; title?: string }) =>
+      data(axiosInstance.post<{ ok: boolean; job_id: number }>("/api/crossdrive/jobs", body)),
+    cancel: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/cancel`)),
+    retry: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/retry`)),
+    remove: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/delete`)),
+    syncCookies: () => data(axiosInstance.post<{ ok: boolean; changed: boolean; accounts: string[] }>("/api/crossdrive/sync-cookies")),
   },
   docs: {
     /** 一篇帮助文档的原文（Markdown）。要登录：正文不在静态页里，只从这里来 */

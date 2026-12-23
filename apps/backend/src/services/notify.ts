@@ -130,7 +130,11 @@ export type NotifyEvent =
    * 账号层面的问题（cookie 失效、被封控）。issue 是调用方用网盘自己的规则认出来的（见 issueFromDrive）；
    * 没给就从 reason 文案里猜（115 的中文），两样都认不出就不发
    */
-  | { type: "account-alert"; account: string; reason: string; source: string; issue?: AccountIssue | null };
+  | { type: "account-alert"; account: string; reason: string; source: string; issue?: AccountIssue | null }
+  /** 夸克→115 跨盘复制完成（由 115-media-hub 执行，OpenStrm 轮询到终态后发） */
+  | { type: "crossdrive-done"; title: string; source: string; target: string; detail: string }
+  /** 夸克→115 跨盘复制失败 */
+  | { type: "crossdrive-failed"; title: string; source: string; target: string; detail: string };
 
 export const DEFAULT_NOTIFY: Required<TelegramNotifySettings> = {
   taskStart: false,

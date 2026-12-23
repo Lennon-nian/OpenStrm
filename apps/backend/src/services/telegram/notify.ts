@@ -211,6 +211,10 @@ function render(event: NotifyEvent): string {
       const issue = event.issue ?? classifyAccountIssue(event.reason);
       return issue ? accountAlertText(event.account, issue, event.source, event.reason) : "";
     }
+    case "crossdrive-done":
+      return `✅ <b>跨盘复制完成</b>\n${esc(event.title)}\n${esc(event.source)} → ${esc(event.target)}${event.detail ? `\n${esc(event.detail)}` : ""}`;
+    case "crossdrive-failed":
+      return `⚠️ <b>跨盘复制失败</b>\n${esc(event.title)}\n${esc(event.source)} → ${esc(event.target)}${event.detail ? `\n${esc(event.detail)}` : ""}\n到「跨盘复制」页重试。`;
   }
 }
 
@@ -434,6 +438,10 @@ export async function telegramNotify(event: NotifyEvent): Promise<boolean> {
       case "organize-done":
       case "organize-review":
         if (!prefs.organize) return false;
+        text = render(event);
+        break;
+      case "crossdrive-done":
+      case "crossdrive-failed":
         text = render(event);
         break;
       case "account-alert": {

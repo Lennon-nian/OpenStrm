@@ -23,6 +23,7 @@ import { recordLibrarySave } from "../library/saves.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { moduleLogger } from "../../lib/logger.js";
 import { startTask } from "../task/runner.js";
+import { enqueueTransferTo115 } from "../crossdrive/index.js";
 
 const log = moduleLogger("share");
 
@@ -55,6 +56,8 @@ export interface SaveSelectionOpts {
   organize?: boolean | "auto";
   /** 这次强制复制到 OpenList / 强制不复制；不给就按任务上的开关 */
   copy?: boolean;
+  /** 转存完把夸克网盘上的这些条目顺带复制到 115（交给 115-media-hub） */
+  copyTo115?: boolean;
   /**
    * 这次复制到 OpenList 里的哪个目录（完整路径）：只能是任务上 / 设置页的目标目录或它们下面的目录（比如按类型分的 tv / movie 子目录）；
    * 不给用任务上的，再没有用设置页的。给了却这次不会复制的是调用方传错了，直接拒
@@ -249,6 +252,17 @@ export async function saveSelectionToTask(opts: SaveSelectionOpts): Promise<Save
   }
   // 网盘给了转存后的顶层 id 且一一对应时，目录直接按 id 列，省掉按路径解析那一步；删源时也靠它核对
   const ids = topIds && topIds.length === items.length ? topIds : [];
+  // 勾了「同时复制到 115」：夸克转存拿到了真实 fid，交给 115-media-hub 做跨盘复制。
+  // 异步提交、失败只记日志，绝不拖慢或影响转存主流程（hub 挂了这次转存照样成功）
+  if (opts.copyTo115 && provider.kind === "quark" && ids.length === items.length) {
+    void enqueueTransferTo115({
+      task,
+      subPath,
+      items: items.map((i, idx) => ({ id: ids[idx], name: i.name, isDir: i.isDir })),
+      origin: opts.copyTrigger || "transfer",
+      originRef: ref.code,
+    }).catch((err) => log.warn({ err }, "提交转存后复制到 115 失败（不影响转存）"));
+  }
   // 任务开了自动整理（或这次勾了「转存后整理」）就交给整理；明确给了 false 就这次不整理。
   // 后台模式不整理（整理和全量同步同时动一个目录会互相踩）
   const organizeMode = mode === "sync" && opts.organize !== false ? forcedOrganizeMode(task, opts.organize, settings) : undefined;

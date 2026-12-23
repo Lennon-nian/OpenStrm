@@ -1,6 +1,7 @@
 import {
   Bot,
   CloudDownload,
+  ArrowLeftRight,
   Files,
   FolderTree,
   History,
@@ -36,6 +37,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { title: "资源搜索", url: "/search", icon: Telescope },
       { title: "追更", url: "/follow", icon: Rss },
       { title: "云下载", url: "/offline", icon: CloudDownload },
+      { title: "跨盘复制", url: "/crossdrive", icon: ArrowLeftRight },
       { title: "网盘监控", url: "/life", icon: Radar },
       { title: "历史", url: "/history", icon: History },
     ],

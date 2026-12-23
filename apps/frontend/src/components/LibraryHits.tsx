@@ -452,6 +452,7 @@ export function LibraryHits({ query, variant = "page", pageSize = 20, onSummary 
         mode: choice.mode,
         ...(choice.organize ? { organize: true } : {}),
         ...(choice.copy ? { copy: true } : {}),
+        ...(choice.copyTo115 ? { copyTo115: true } : {}),
         ...(choice.follow ? { follow: choice.follow, watchDirId: hit.nodeId, watchPath: hit.path, name: hit.keyword || hit.name } : {}),
       });
       toast.dismiss(id);

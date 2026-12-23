@@ -22,6 +22,8 @@ const bodySchema = z.object({
   follow: followOptionSchema.optional(),
   organize: z.boolean().optional(),
   copy: z.boolean().optional(),
+  /** 转存完把夸克条目顺带复制到 115（交给 115-media-hub） */
+  copyTo115: z.boolean().optional(),
 });
 
 export default async function (fastify: FastifyInstance) {
@@ -75,7 +77,7 @@ export default async function (fastify: FastifyInstance) {
       throw driveErrorToHttp(err, "列分享目录失败");
     }
 
-    const result = await saveSelectionToTask({ task, provider, ref, items, subPath, mode, settings: readAppSettings(), organize: body.organize, copy: body.copy });
+    const result = await saveSelectionToTask({ task, provider, ref, items, subPath, mode, settings: readAppSettings(), organize: body.organize, copy: body.copy, copyTo115: body.copyTo115 });
     if (!body.follow) return result;
     // 子目录条目转存的是目录本身，落在 subPath/目录名 下，追更就盯那个目录、落到同一处；
     // 整个分享的条目盯分享根目录

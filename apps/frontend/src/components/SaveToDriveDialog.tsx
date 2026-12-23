@@ -46,6 +46,8 @@ export interface SaveToTaskChoice {
   organize?: boolean;
   /** 勾了「转存后复制到 OpenList」 */
   copy?: boolean;
+  /** 勾了「同时复制到 115」（仅夸克源，交给 115-media-hub） */
+  copyTo115?: boolean;
 }
 
 interface SaveToDriveDialogProps {
@@ -80,6 +82,7 @@ export function SaveToDriveDialog({
   const [followInterval, setFollowInterval] = useState(String(DEFAULT_FOLLOW_INTERVAL));
   const [organizeChecked, setOrganizeChecked] = useState(false);
   const [copyChecked, setCopyChecked] = useState(false);
+  const [copy115Checked, setCopy115Checked] = useState(false);
 
   // 任务列表只在打开时拉一次；默认选中用函数式更新，别把 selectedTaskId 放进依赖里反复重拉
   useEffect(() => {
@@ -175,6 +178,7 @@ export function SaveToDriveDialog({
       // 复制只读网盘，后台模式（全量同步）也照样能排；整理会和全量同步互相踩，只在同步模式给。
       // 勾过之后换成了复制不了 / 本来就复制的任务，这个勾就不算数
       ...(copyChecked && !copyBlocked && !taskCopies ? { copy: true } : {}),
+      ...(kind === "quark" && copy115Checked ? { copyTo115: true } : {}),
     });
   };
 
@@ -389,6 +393,19 @@ export function SaveToDriveDialog({
               )}
             </div>
           </label>
+
+          {kind === "quark" && (
+            <label className="flex items-start gap-2 rounded-md border border-brand/40 bg-brand/5 p-3 cursor-pointer">
+              <Checkbox checked={copy115Checked} onCheckedChange={(v) => setCopy115Checked(v === true)} className="mt-0.5" />
+              <div>
+                <div className="text-sm font-medium">同时复制到 115 网盘</div>
+                <div className="text-xs text-muted-foreground">
+                  这是夸克资源：转存完成后，把这份资源顺带补一份到 115（优先秒传，未命中再分段下载上传）。
+                  由后台「跨盘复制」服务执行，进度和结果在「跨盘复制」页与通知里看；不影响本次转存和 strm 生成。
+                </div>
+              </div>
+            </label>
+          )}
         </div>
 
         <DialogFooter>

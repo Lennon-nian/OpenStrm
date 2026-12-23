@@ -98,6 +98,8 @@ import strmRoute from "./routes/strm/index.js";
 // 115 life-event monitor (incremental cloud-drive change detection)
 import lifeMonitorRoute from "./routes/life/index.js";
 import organizeRoute from "./routes/organize/index.js";
+import crossdriveRoute from "./routes/crossdrive/index.js";
+import { resumeWatchingActiveJobs } from "./services/crossdrive/index.js";
 import { cancelAllRuns, collapseStaleReadyRuns, reconcileInterruptedRuns } from "./services/organize/run.js";
 import { startLifeMonitor, stopLifeMonitor } from "./services/life/monitor.js";
 import { flushEmbyRefresh } from "./services/media-server.js";
@@ -211,6 +213,10 @@ await app.register(lifeMonitorRoute);
 
 // 整理与规范化命名
 await app.register(organizeRoute);
+
+// 夸克→115 跨盘复制（对接独立容器 115-media-hub）
+await app.register(crossdriveRoute);
+void resumeWatchingActiveJobs();
 
 // 智能体接入：令牌管理、/mcp，以及网页客户端走的 OAuth（元数据、注册、授权页、令牌）
 await app.register(agentRoute);

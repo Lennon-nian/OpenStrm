@@ -246,6 +246,7 @@ export function LibraryWorkDialog({
         mode: choice.mode,
         ...(choice.organize ? { organize: true } : {}),
         ...(choice.copy ? { copy: true } : {}),
+        ...(choice.copyTo115 ? { copyTo115: true } : {}),
         // 追更只盯一个目录：一起转存的几季不建
         ...(choice.follow && single?.ownsDir ? { follow: choice.follow, watchDirId: single.nodeId, watchPath: single.path, name: title } : {}),
       });

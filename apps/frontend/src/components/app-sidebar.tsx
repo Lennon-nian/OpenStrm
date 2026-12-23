@@ -20,6 +20,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { useOrganizeAttentionCount } from "@/hooks/use-organize-attention";
+import { useCrossDriveAttentionCount } from "@/hooks/use-crossdrive-attention";
 import { useUpdateBadge } from "@/hooks/use-update-badge";
 import { useAccountHealth } from "@/components/account-health";
 import { NAV_GROUPS, isNavActive } from "@/lib/nav";
@@ -33,6 +34,8 @@ export function AppSidebar() {
   const { isMobile, setOpenMobile } = useSidebar();
   // 「整理」的角标：要人管的整理（待执行、有失败…）有几个
   const organizeAttention = useOrganizeAttentionCount();
+  // 「跨盘复制」的角标：正在夸克→115 的任务有几个
+  const crossDriveAttention = useCrossDriveAttentionCount();
   // 版本号旁边的小点：有新版本才亮（读缓存，不联网）
   const update = useUpdateBadge();
   // 「账户」的角标：登录失效 / 被风控的账号有几个（全站共用的那份账号状态）
@@ -80,6 +83,9 @@ export function AppSidebar() {
                     </SidebarMenuButton>
                     {item.url === "/organize" && organizeAttention > 0 && (
                       <SidebarMenuBadge className="bg-brand/15 text-brand">{organizeAttention > 99 ? "99+" : organizeAttention}</SidebarMenuBadge>
+                    )}
+                    {item.url === "/crossdrive" && crossDriveAttention > 0 && (
+                      <SidebarMenuBadge className="bg-brand/15 text-brand">{crossDriveAttention > 99 ? "99+" : crossDriveAttention}</SidebarMenuBadge>
                     )}
                     {item.url === "/account" && accountProblems > 0 && (
                       // 悬停、在账户页时 shadcn 默认把角标字色换成侧栏前景色：这里一直保持红色，暗色下才看得出是告警
