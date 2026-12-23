@@ -167,6 +167,17 @@ export interface CrossDriveJob {
   result_json?: string;
   created_at?: string;
   updated_at?: string;
+  /** [自定义] 同步完成后是否会自动删除夸克原文件 */
+  delete_after?: boolean;
+}
+
+/** strm 页「同步到 115」的提交结果 */
+export interface StrmSyncTo115Result {
+  ok: boolean;
+  jobs: number[];
+  synced: Array<{ jobId: number; title: string; sourcePath: string; isDir: boolean; deleteAfter: boolean }>;
+  skipped: Array<{ taskId: string; path: string; reason: string }>;
+  deleteAfter: boolean;
 }
 
 /** CloudDrive2「检查连接」带的东西，见 api.cd2.check */
@@ -1277,6 +1288,9 @@ export const api = {
     retry: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/retry`)),
     remove: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/delete`)),
     syncCookies: () => data(axiosInstance.post<{ ok: boolean; changed: boolean; accounts: string[] }>("/api/crossdrive/sync-cookies")),
+    /** [自定义] strm 管理页：按 strm 内容 / 目录精确同步夸克资源到 115，可选同步后删夸克原文件 */
+    syncFromStrm: (body: { refs: Array<{ taskId: string; path: string }>; deleteAfter: boolean }) =>
+      data(axiosInstance.post<StrmSyncTo115Result>("/api/crossdrive/sync-from-strm", body, { timeout: 120_000 })),
   },
   docs: {
     /** 一篇帮助文档的原文（Markdown）。要登录：正文不在静态页里，只从这里来 */

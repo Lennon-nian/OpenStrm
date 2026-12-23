@@ -181,12 +181,12 @@ export async function resolveManagedPath(
   return { root, realRoot, full, rel };
 }
 
-interface ForeignRoot {
+export interface ForeignRoot {
   rel: string;
   taskId: string;
 }
 
-function foreignRootsOf(task: TaskDefinition, tasks: TaskDefinition[]): ForeignRoot[] {
+export function foreignRootsOf(task: TaskDefinition, tasks: TaskDefinition[]): ForeignRoot[] {
   const root = taskRoot(task);
   const out: ForeignRoot[] = [];
   for (const t of tasks) {
@@ -218,7 +218,7 @@ function foreignUnder(foreign: string[], baseRel: string): string[] {
 const skipDirOf = (foreign: string[]) => (rel: string) => foreign.includes(rel);
 
 /** rel 等于、包含或落在某个外部根之内 */
-function foreignRootHit(rel: string, roots: ForeignRoot[]): ForeignRoot | undefined {
+export function foreignRootHit(rel: string, roots: ForeignRoot[]): ForeignRoot | undefined {
   return roots.find((r) => isUnder(rel, r.rel) || isUnder(r.rel, rel));
 }
 
@@ -567,7 +567,7 @@ export async function scan(task: TaskDefinition, rel: string): Promise<StrmScanR
  * 把 (task, rel) 映射到网盘绝对路径：文件读 strm 内容取 remote，目录则遍历其下所有 strm。
  * 映射不出来 / 指向别人任务的跳过，不替用户做主。返回的都是网盘文件（非目录）路径。
  */
-async function collectRemoteFilesForDelete(task: TaskDefinition, rel: string, siblings: TaskDefinition[]): Promise<string[]> {
+export async function collectRemoteFilesForDelete(task: TaskDefinition, rel: string, siblings: TaskDefinition[]): Promise<string[]> {
   const mp = await resolveManagedPath(task, rel, { mustExist: true });
   const files: string[] = [];
   const addFromStrm = async (r: string) => {

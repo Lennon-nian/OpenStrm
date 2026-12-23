@@ -11,7 +11,10 @@
  */
 import { moduleLogger } from "../../lib/logger.js";
 import { listAccounts } from "../../db/repositories/accounts.js";
+import { getTask } from "../../db/repositories/tasks.js";
+import { providerForTask } from "../drive/registry.js";
 import { notify } from "../notify.js";
+import { finishDeleteIntent, getPendingDeleteIntent, listPendingDeleteIntentJobIds, pendingDeleteIntentJobIds, type DeleteIntent } from "./intents.js";
 import {
   hubCreateJob,
   hubGetJob,
@@ -146,6 +149,81 @@ function startPolling(): void {
   pollTimer.unref?.();
 }
 
+/**
+ * [自定义] 只有 hub 任务真正完成后，才按保存的 fid 精确删除夸克原文件。
+ * 删除前再 resolvePath 比对一次 id：文件已不在（另一个 strm 已删）就跳过；路径换成了别的文件就拒删。
+ */
+async function executeDeleteIntent(intent: DeleteIntent): Promise<{ deleted: number; skipped: number; errors: string[]; detail: string }> {
+  const task = getTask(intent.taskId);
+  if (!task) {
+    const detail = `同步任务 ${intent.taskId} 不存在，未删除夸克原文件`;
+    finishDeleteIntent(intent.jobId, "failed", detail);
+    return { deleted: 0, skipped: 0, errors: [detail], detail };
+  }
+  const provider = providerForTask(task, "write");
+  let deleted = 0;
+  let skipped = 0;
+  const errors: string[] = [];
+  for (const item of intent.items) {
+    try {
+      const node = await provider.resolvePath(item.path);
+      if (!node) {
+        skipped++;
+        log.info({ jobId: intent.jobId, path: item.path }, "同步后删源：夸克上已无此文件，跳过");
+        continue;
+      }
+      if (String(node.id) !== String(item.id)) {
+        skipped++;
+        log.warn({ jobId: intent.jobId, path: item.path, expected: item.id, actual: node.id }, "同步后删源：节点已变更，拒绝删除");
+        errors.push(`${item.path} 对应的网盘节点已变更，已跳过删除`);
+        continue;
+      }
+      await provider.write!.remove({ id: node.id, path: item.path, isDir: item.isDir });
+      deleted++;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // 删除报错后再解析一次：已不存在就当成功（并发/其它 strm 已删）
+      const still = await provider.resolvePath(item.path).catch(() => null);
+      if (still) errors.push(`${item.path}：${msg}`);
+      else skipped++;
+    }
+  }
+  const done = errors.length === 0;
+  const detail = done
+    ? `已同步到 115，并删除夸克原文件 ${deleted} 项${skipped ? `（已不存在跳过 ${skipped} 项）` : ""}`
+    : `已同步到 115，但删除夸克原文件失败：${errors.join("；")}`;
+  finishDeleteIntent(intent.jobId, done ? "done" : "failed", detail);
+  return { deleted, skipped, errors, detail };
+}
+
+async function processTerminalJob(job: HubJob, meta: { title: string; source: string; target: string }): Promise<void> {
+  const ok = job.status === "completed";
+  const detail = job.status_detail || job.result_json || "";
+  const intent = getPendingDeleteIntent(job.id);
+  let notifyType: "crossdrive-done" | "crossdrive-failed" = ok ? "crossdrive-done" : "crossdrive-failed";
+  let notifyDetail = typeof detail === "string" ? detail.slice(0, 300) : "";
+
+  if (intent) {
+    if (ok) {
+      const res = await executeDeleteIntent(intent);
+      notifyType = res.errors.length > 0 ? "crossdrive-failed" : "crossdrive-done";
+      notifyDetail = res.detail;
+    } else {
+      finishDeleteIntent(job.id, "failed", "同步未完成，已跳过删除夸克原文件");
+      notifyDetail = "同步未完成，已跳过删除夸克原文件";
+      notifyType = "crossdrive-failed";
+    }
+  }
+  log.info({ jobId: job.id, status: job.status, intent: Boolean(intent), detail: notifyDetail.slice(0, 200) }, "跨盘复制任务结束");
+  await notify({
+    type: notifyType,
+    title: meta.title,
+    source: meta.source,
+    target: meta.target,
+    detail: notifyDetail,
+  });
+}
+
 async function pollOnce(): Promise<void> {
   if (watched.size === 0) return;
   for (const [id, meta] of [...watched]) {
@@ -153,33 +231,35 @@ async function pollOnce(): Promise<void> {
       const { job } = await hubGetJob(id);
       if (!TERMINAL.has(job.status)) continue;
       watched.delete(id);
-      const ok = job.status === "completed";
-      const detail = job.status_detail || job.result_json || "";
-      log.info({ jobId: id, status: job.status, detail: detail.slice(0, 200) }, "跨盘复制任务结束");
-      await notify({
-        type: ok ? "crossdrive-done" : "crossdrive-failed",
-        title: meta.title,
-        source: meta.source,
-        target: meta.target,
-        detail: typeof detail === "string" ? detail.slice(0, 300) : "",
-      });
+      await processTerminalJob(job, meta);
     } catch (err) {
       log.warn({ err, jobId: id }, "轮询跨盘任务状态失败");
     }
   }
 }
 
-/** 进程启动时把 hub 里还在跑的任务也纳入轮询（重启后仍能收到完成通知） */
+/** 进程启动时把 hub 里还在跑的任务、以及「同步后删源」的待办任务都接上（重启后仍能完成删除与通知） */
 export async function resumeWatchingActiveJobs(): Promise<void> {
   try {
     const { jobs } = await hubListJobs(50);
+    const seen = new Set<number>();
+    const metaOf = (job: HubJob) => ({
+      title: job.title || job.filename || `任务 #${job.id}`,
+      source: job.source_provider === "quark" ? "夸克网盘" : job.source_provider,
+      target: job.target_provider === "115" ? "115 网盘" : job.target_provider,
+    });
     for (const job of jobs) {
-      if (!TERMINAL.has(job.status)) {
-        watched.set(job.id, {
-          title: job.title || job.filename || `任务 #${job.id}`,
-          source: job.source_provider === "quark" ? "夸克网盘" : job.source_provider,
-          target: job.target_provider === "115" ? "115 网盘" : job.target_provider,
-        });
+      seen.add(job.id);
+      if (!TERMINAL.has(job.status)) watched.set(job.id, metaOf(job));
+    }
+    for (const jobId of listPendingDeleteIntentJobIds()) {
+      if (seen.has(jobId) || watched.has(jobId)) continue;
+      try {
+        const { job } = await hubGetJob(jobId);
+        if (TERMINAL.has(job.status)) await processTerminalJob(job, metaOf(job));
+        else watched.set(jobId, metaOf(job));
+      } catch (err) {
+        log.warn({ err, jobId }, "恢复同步后删源任务失败");
       }
     }
     if (watched.size > 0) startPolling();
@@ -188,5 +268,5 @@ export async function resumeWatchingActiveJobs(): Promise<void> {
   }
 }
 
-export { hubListJobs, hubCancelJob, hubRetryJob, hubDeleteJob, hubCapabilities };
+export { hubListJobs, hubCancelJob, hubRetryJob, hubDeleteJob, hubCapabilities, pendingDeleteIntentJobIds };
 export type { HubJob };

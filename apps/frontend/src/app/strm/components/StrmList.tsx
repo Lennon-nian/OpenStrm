@@ -27,6 +27,7 @@ type RowProps = {
   dir: string | null;
   media?: MediaBrief;
   copyBlocked: string | null;
+  syncBlocked: string | null;
   actions: EntryActions;
 };
 
@@ -82,7 +83,7 @@ function StrmTableRow(p: RowProps) {
       <TableCell className="w-28">
         <div className="flex justify-end gap-0.5">
           {row.isDir ? (
-            <DirMenu row={row} actions={actions} copyBlocked={p.copyBlocked} />
+            <DirMenu row={row} actions={actions} copyBlocked={p.copyBlocked} syncBlocked={p.syncBlocked} />
           ) : (
             <>
               {row.kind === "strm" && (
@@ -147,7 +148,7 @@ function StrmCard(p: RowProps) {
               <FolderOpen className="size-4" />
               打开
             </Button>
-            <DirMenu row={row} actions={actions} copyBlocked={p.copyBlocked} triggerClassName="size-9" />
+            <DirMenu row={row} actions={actions} copyBlocked={p.copyBlocked} syncBlocked={p.syncBlocked} triggerClassName="size-9" />
           </>
         ) : row.kind === "strm" ? (
           <>
@@ -196,6 +197,7 @@ export function StrmList(p: EntryViewProps) {
     dir: p.showDir ? p.dirOf(row) : null,
     media: p.media.get(row.key),
     copyBlocked: p.copyBlockedOf(row),
+    syncBlocked: p.syncBlockedOf(row),
     actions: p.actions,
   });
   const header = (g: EntryViewProps["groups"][number]) => (

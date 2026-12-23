@@ -51,11 +51,12 @@ type PosterTileProps = {
   /** 搜索结果里写所在目录；浏览时是 null，第二行写年份 */
   dir: string | null;
   copyBlocked: string | null;
+  syncBlocked: string | null;
   actions: EntryActions;
   want: (ref: TileRef) => void;
 };
 
-const PosterTile = memo(function PosterTile({ row, checked, selecting, poster, fallback, dir, copyBlocked, actions, want }: PosterTileProps) {
+const PosterTile = memo(function PosterTile({ row, checked, selecting, poster, fallback, dir, copyBlocked, syncBlocked, actions, want }: PosterTileProps) {
   const [ref, near] = useNearViewport<HTMLDivElement>();
   useEffect(() => {
     if (near) want(row);
@@ -126,6 +127,7 @@ const PosterTile = memo(function PosterTile({ row, checked, selecting, poster, f
         row={row}
         actions={actions}
         copyBlocked={copyBlocked}
+        syncBlocked={syncBlocked}
         triggerClassName={cn(
           "absolute top-1.5 right-1.5 size-7 bg-background/90 shadow-xs hover:bg-background data-[state=open]:opacity-100 dark:hover:bg-background",
           REVEAL,
@@ -173,10 +175,11 @@ type FileCellProps = {
   dir: string | null;
   media: MediaBrief | undefined;
   copyBlocked: string | null;
+  syncBlocked: string | null;
   actions: EntryActions;
 };
 
-const FileCell = memo(function FileCell({ row, checked, selecting, dir, media, copyBlocked, actions }: FileCellProps) {
+const FileCell = memo(function FileCell({ row, checked, selecting, dir, media, copyBlocked, syncBlocked, actions }: FileCellProps) {
   // 只有 strm 点得开（详情抽屉）；附件没有可看的
   const clickable = row.kind === "strm";
   const flags = useMemo(() => flagsFromBrief(media), [media]);
@@ -222,6 +225,7 @@ const FileCell = memo(function FileCell({ row, checked, selecting, dir, media, c
         row={row}
         actions={actions}
         copyBlocked={copyBlocked}
+        syncBlocked={syncBlocked}
         triggerClassName={cn("absolute top-1.5 right-1.5 z-10 size-7 data-[state=open]:opacity-100", REVEAL)}
       />
     </div>
@@ -254,6 +258,7 @@ function GridGroup({ group, view, tiles, selecting }: { group: EntryGroup; view:
               fallback={tiles.fallback}
               dir={dirOf(row)}
               copyBlocked={view.copyBlockedOf(row)}
+              syncBlocked={view.syncBlockedOf(row)}
               actions={view.actions}
               want={tiles.want}
             />
@@ -275,6 +280,7 @@ function GridGroup({ group, view, tiles, selecting }: { group: EntryGroup; view:
                       dir={dirOf(row)}
                       media={view.media.get(row.key)}
                       copyBlocked={view.copyBlockedOf(row)}
+                      syncBlocked={view.syncBlockedOf(row)}
                       actions={view.actions}
                     />
                   ))}

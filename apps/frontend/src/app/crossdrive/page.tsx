@@ -96,7 +96,7 @@ export default function CrossDrivePage() {
       <PageHeader
         title="跨盘复制"
         icon={ArrowLeftRight}
-        description="把夸克网盘的资源补一份到 115 网盘：优先秒传（零流量），未命中再分段下载上传。在转存夸克资源时勾选「同时复制到 115」即可自动排入，也可在「资源搜索」里点「保存到夸克」后于此处查看进度。"
+        description="把夸克网盘的资源补一份到 115 网盘：优先秒传（零流量），未命中再分段下载上传。可在「strm 管理」里点「同步到 115」（可选同步后删夸克原文件），也可转存夸克资源时勾选「同时复制到 115」自动排入。"
         actions={
           <>
             <Button variant="outline" size="sm" onClick={() => void syncCookies()} disabled={syncing || !status?.available}>
@@ -156,7 +156,10 @@ export default function CrossDrivePage() {
                     <TableCell className="max-w-xs">
                       <div className="truncate font-medium" title={job.title || job.filename}>{job.title || job.filename || `#${job.id}`}</div>
                       <div className="truncate text-xs text-muted-foreground" title={job.source_path}>{job.source_path}</div>
-                      {job.status_detail && <div className="truncate text-xs text-muted-foreground">{job.status_detail}</div>}
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {job.delete_after && <Badge variant="outline" className="border-destructive/40 text-[10px] text-destructive">同步后删夸克</Badge>}
+                        {job.status_detail && <span className="truncate text-xs text-muted-foreground">{job.status_detail}</span>}
+                      </div>
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-xs">
                       {job.source_provider} → {job.target_provider}

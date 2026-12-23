@@ -5,7 +5,7 @@
  * 操作都回到页面层处理（弹框、跳转都在那儿），这里不碰接口。
  */
 import Link from "next/link";
-import { Archive, Copy, Eye, FileCog, MoreHorizontal, RefreshCcw, ShieldCheck, Telescope, Trash2 } from "lucide-react";
+import { Archive, ArrowLeftRight, Copy, Eye, FileCog, MoreHorizontal, RefreshCcw, ShieldCheck, Telescope, Trash2 } from "lucide-react";
 import type { MediaBrief } from "@openstrm/shared";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,6 +36,8 @@ export interface EntryActions {
   copy: (row: StrmRow) => void;
   /** 归档到暂存区：网盘上那一份挪进任务目录下的「归档」，本地 strm 删掉；目录整个收，strm 按它指向的网盘文件 */
   archive: (row: StrmRow) => void;
+  /** [自定义] 把夸克资源同步到 115（可选同步后删夸克原文件） */
+  syncTo115: (row: StrmRow) => void;
 }
 
 /** 一组条目：看全部任务时一个任务一组（带 task），别的时候整页就一组 */
@@ -62,6 +64,8 @@ export interface EntryViewProps {
   dirOf: (row: StrmRow) => string;
   /** 这一行所在的任务复制不了的原因（挂载层账号的任务、设置没配好）：有就把入口灰掉 */
   copyBlockedOf: (row: StrmRow) => string | null;
+  /** [自定义] 这一行不能「同步到 115」的原因（不是夸克任务 / 跨盘服务没就绪）：有就把入口灰掉 */
+  syncBlockedOf: (row: StrmRow) => string | null;
   actions: EntryActions;
   /** 折起来的组（任务 id） */
   collapsed: ReadonlySet<string>;
@@ -83,12 +87,13 @@ type MenuProps = {
   row: StrmRow;
   actions: EntryActions;
   copyBlocked: string | null;
+  syncBlocked: string | null;
   /** 触发按钮的额外样式：表格里是 size-8，手机卡片 size-9，海报上是压在图角上的小方块 */
   triggerClassName?: string;
 };
 
 /** 目录的「更多操作」 */
-export function DirMenu({ row, actions, copyBlocked, triggerClassName }: MenuProps) {
+export function DirMenu({ row, actions, copyBlocked, syncBlocked, triggerClassName }: MenuProps) {
   // 季目录（Season 1）按上一级的作品名搜
   const keyword = keywordFromPath(row.path);
   return (
@@ -115,6 +120,10 @@ export function DirMenu({ row, actions, copyBlocked, triggerClassName }: MenuPro
           <Copy />
           复制到 OpenList / CD2
         </DropdownMenuItem>
+        <DropdownMenuItem disabled={Boolean(syncBlocked)} title={syncBlocked ?? undefined} onSelect={() => afterMenuClosed(() => actions.syncTo115(row))}>
+          <ArrowLeftRight />
+          同步到 115
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => afterMenuClosed(() => actions.archive(row))}>
           <Archive />
           归档到暂存区
@@ -137,8 +146,8 @@ export function DirMenu({ row, actions, copyBlocked, triggerClassName }: MenuPro
   );
 }
 
-/** 文件的「更多操作」（网格视图用；列表里这几个是一排图标按钮）：strm 能查看 / 复制 / 归档，别的文件只能删 */
-export function FileMenu({ row, actions, copyBlocked, triggerClassName }: MenuProps) {
+/** 文件的「更多操作」（网格视图用；列表里这几个是一排图标按钮）：strm 能查看 / 复制 / 同步 / 归档，别的文件只能删 */
+export function FileMenu({ row, actions, copyBlocked, syncBlocked, triggerClassName }: MenuProps) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -156,6 +165,10 @@ export function FileMenu({ row, actions, copyBlocked, triggerClassName }: MenuPr
             <DropdownMenuItem disabled={Boolean(copyBlocked)} title={copyBlocked ?? undefined} onSelect={() => afterMenuClosed(() => actions.copy(row))}>
               <Copy />
               复制到 OpenList / CD2
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={Boolean(syncBlocked)} title={syncBlocked ?? undefined} onSelect={() => afterMenuClosed(() => actions.syncTo115(row))}>
+              <ArrowLeftRight />
+              同步到 115
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => afterMenuClosed(() => actions.archive(row))}>
               <Archive />

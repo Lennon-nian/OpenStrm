@@ -4,6 +4,7 @@
  * - GET  /api/crossdrive/status             hub 可用性与能力矩阵
  * - GET  /api/crossdrive/jobs               任务列表
  * - POST /api/crossdrive/jobs               手动从夸克网盘路径提交复制任务
+ * - POST /api/crossdrive/sync-from-strm     从 strm 管理页按条目同步夸克资源到 115，可选同步后删夸克原文件
  * - POST /api/crossdrive/jobs/:id/cancel    取消
  * - POST /api/crossdrive/jobs/:id/retry     重试
  * - POST /api/crossdrive/jobs/:id/delete    删除任务记录
@@ -24,7 +25,9 @@ import {
   hubDeleteJob,
   hubListJobs,
   hubRetryJob,
+  pendingDeleteIntentJobIds,
 } from "../../services/crossdrive/index.js";
+import { syncStrmRefsTo115 } from "../../services/crossdrive/strm.js";
 
 const idParams = z.object({ id: z.coerce.number().int().positive() });
 const createBody = z.object({
@@ -68,9 +71,32 @@ export default async function (fastify: FastifyInstance) {
     const q = request.query as { limit?: string };
     const limit = Math.max(1, Math.min(200, Number(q.limit) || 50));
     try {
-      return await hubListJobs(limit);
+      const res = await hubListJobs(limit);
+      const pending = pendingDeleteIntentJobIds();
+      return {
+        ...res,
+        jobs: (res.jobs || []).map((j) => ({ ...j, delete_after: pending.has(Number(j.id)) })),
+      };
     } catch (err) {
       throw new HttpError(502, `跨盘复制服务不可用：${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  /** strm 管理页「同步到 115」：按 strm 内容 / 目录精确映射夸克网盘节点，deleteAfter 时同步成功后再删夸克原文件 */
+  fastify.post("/api/crossdrive/sync-from-strm", { preHandler: [fastify.authenticate] }, async (request) => {
+    const body = parse(
+      z.object({
+        refs: z.array(z.object({ taskId: z.string().trim().min(1), path: z.string().min(1).max(4096) })).min(1, "refs is required").max(100),
+        deleteAfter: z.boolean().optional().default(false),
+      }),
+      request.body,
+      "body",
+    );
+    try {
+      return await syncStrmRefsTo115(body.refs, body.deleteAfter);
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      throw new HttpError(502, `提交同步到 115 失败：${err instanceof Error ? err.message : String(err)}`);
     }
   });
 
@@ -80,7 +106,7 @@ export default async function (fastify: FastifyInstance) {
     let isDir = Boolean(body.isDir);
     let filename = body.title || "";
     let sourcePath = body.path || "";
-    let fileSize = 0;
+    const fileSize = 0;
 
     if (!sourceFileId) {
       if (!body.taskId) throw new HttpError(400, "需要 sourceFileId 或 taskId + path");

@@ -1,11 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   Archive,
   ArchiveX,
+  ArrowLeftRight,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -42,6 +43,7 @@ import { cn } from "@/lib/utils";
 import { useStrmBrowser, type StrmRow } from "./use-strm-browser";
 import { afterMenuClosed, type EntryActions, type EntryGroup, type EntryViewProps } from "./components/entry-actions";
 import { DELETE_LIST_MAX, DeleteStrmDialog } from "./components/DeleteStrmDialog";
+import { SYNC_LIST_MAX, SyncTo115Dialog } from "./components/SyncTo115Dialog";
 import { StrmList } from "./components/StrmList";
 import { GridSkeleton, StrmGrid } from "./components/StrmGrid";
 import { ViewSwitch, useStrmView } from "./components/ViewSwitch";
@@ -128,8 +130,28 @@ function StrmContent() {
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [cleanPreset, setCleanPreset] = useState<CleanArchivePreset | null>(null);
   const [cleanOpen, setCleanOpen] = useState(false);
+  /** [自定义] 同步到 115 弹框与提交状态 */
+  const [syncTarget, setSyncTarget] = useState<{ refs: StrmRef[]; labels: string[] } | null>(null);
+  const [syncingTo115, setSyncingTo115] = useState(false);
+  const [crossdriveReady, setCrossdriveReady] = useState<boolean | null>(null);
   /** 全部任务里折起来的组（任务 id） */
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .crossdrive
+      .status()
+      .then((s) => {
+        if (alive) setCrossdriveReady(s.available && s.quarkReady && s.target115Ready);
+      })
+      .catch(() => {
+        if (alive) setCrossdriveReady(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const task = b.task;
   const { go, toggleOne, requestDelete, taskOf, displayPath } = b;
@@ -174,6 +196,44 @@ function StrmContent() {
     [taskOf],
   );
 
+  /** [自定义] 打开同步到 115 弹框 */
+  const openSync = useCallback(
+    (refs: StrmRef[]) => {
+      if (refs.length === 0) return;
+      setSyncTarget({ refs, labels: refs.slice(0, SYNC_LIST_MAX).map(displayPath) });
+    },
+    [displayPath],
+  );
+
+  /** [自定义] 提交同步到 115 */
+  const confirmSync = useCallback(
+    async (deleteAfter: boolean) => {
+      if (!syncTarget) return;
+      setSyncingTo115(true);
+      try {
+        const res = await api.crossdrive.syncFromStrm({ refs: syncTarget.refs, deleteAfter });
+        if (res.synced.length > 0) {
+          toast.success(
+            `已提交 ${res.synced.length} 个同步任务${deleteAfter ? "（同步成功后删除夸克原文件）" : ""}`,
+            { description: "到「跨盘复制」页查看进度和结果。" },
+          );
+        }
+        if (res.skipped.length > 0) {
+          toast.warning(`${res.skipped.length} 项已跳过`, {
+            description: res.skipped.slice(0, 3).map((s) => `${s.path}：${s.reason}`).join("\n"),
+          });
+        }
+        if (res.synced.length === 0 && res.skipped.length === 0) toast.info("没有可同步的夸克资源");
+        setSyncTarget(null);
+      } catch (err) {
+        toast.error(apiErrorMessage(err, "提交同步到 115 失败"));
+      } finally {
+        setSyncingTo115(false);
+      }
+    },
+    [syncTarget],
+  );
+
   /** 行上的操作。同一份对象传给每一行 / 每一格：网格的格子是 memo 的，海报一批批回来时只重画变了的那几格 */
   const actions = useMemo<EntryActions>(() => {
     const refOf = (row: StrmRow): StrmRef => ({ taskId: row.taskId, path: row.path });
@@ -199,8 +259,9 @@ function StrmContent() {
           setArchivePreset({ taskId: row.taskId, paths: [rel] });
           setArchiveOpen(true);
         }),
+      syncTo115: (row) => openSync([refOf(row)]),
     };
-  }, [go, toggleOne, requestDelete, rowDrivePath]);
+  }, [go, toggleOne, requestDelete, rowDrivePath, openSync]);
 
   /** 弹框里的删除只认路径（都是它那个任务下面的）：补上任务再交给页面级的确认 */
   const deleteIn = useCallback(
@@ -220,6 +281,17 @@ function StrmContent() {
 
   const dirOf = useCallback((row: StrmRow) => displayPath({ taskId: row.taskId, path: parentOf(row.path) }) || "根目录", [displayPath]);
   const copyBlockedOf = useCallback((row: StrmRow) => taskOf(row.taskId)?.copyBlocked ?? null, [taskOf]);
+  const syncBlockedOf = useCallback(
+    (row: StrmRow): string | null => {
+      const owner = taskOf(row.taskId);
+      if (!owner) return "任务信息未加载";
+      if (owner.accountType !== "quark") return "只有夸克网盘的任务支持同步到 115";
+      if (crossdriveReady === false) return "跨盘复制服务未就绪，可到「跨盘复制」页检查";
+      return null;
+    },
+    [taskOf, crossdriveReady],
+  );
+  const quarkSelectedRefs = useMemo(() => b.selectedRefs.filter((r) => taskOf(r.taskId)?.accountType === "quark"), [b.selectedRefs, taskOf]);
 
   /* ---- 海报背景。纯装饰：任务在跑或在搜索时淡出，把「在动」让给进度条 ---- */
   const dirNames = useMemo(() => (b.allScope ? [] : b.entries.filter((e) => e.isDir).map((e) => e.name)), [b.allScope, b.entries]);
@@ -389,6 +461,7 @@ function StrmContent() {
       showDir: !browsing,
       dirOf,
       copyBlockedOf,
+      syncBlockedOf,
       actions,
       collapsed,
       onCollapse: toggleCollapsed,
@@ -465,6 +538,16 @@ function StrmContent() {
                     <Copy />
                     复制当前目录到 OpenList
                   </DropdownMenuItem>
+                  {task?.accountType === "quark" && (
+                    <DropdownMenuItem
+                      disabled={b.path === "" || crossdriveReady === false}
+                      title={b.path === "" ? "任务目录本身不能整个同步，进到里面的目录再选" : crossdriveReady === false ? "跨盘复制服务未就绪" : undefined}
+                      onSelect={() => afterMenuClosed(() => openSync([{ taskId: b.taskId, path: b.path }]))}
+                    >
+                      <ArrowLeftRight />
+                      同步当前目录到 115
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem
                     disabled={b.path === ""}
                     title={b.path === "" ? "任务目录本身不能整个归档，进到里面的目录再选" : undefined}
@@ -627,10 +710,28 @@ function StrmContent() {
                   </label>
                 )}
                 {b.selected.size > 0 && (
-                  <Button variant="destructive" size="sm" onClick={() => void b.requestDelete(b.selectedRefs, `所选 ${b.selected.size} 项`)}>
-                    <Trash2 className="size-4" />
-                    删除所选（{b.selected.size}）
-                  </Button>
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={quarkSelectedRefs.length === 0 || crossdriveReady === false}
+                      title={
+                        quarkSelectedRefs.length === 0
+                          ? "只有夸克网盘的任务支持同步到 115"
+                          : crossdriveReady === false
+                            ? "跨盘复制服务未就绪"
+                            : undefined
+                      }
+                      onClick={() => openSync(quarkSelectedRefs)}
+                    >
+                      <ArrowLeftRight className="size-4" />
+                      同步到 115（{quarkSelectedRefs.length}）
+                    </Button>
+                    <Button variant="destructive" size="sm" onClick={() => void b.requestDelete(b.selectedRefs, `所选 ${b.selected.size} 项`)}>
+                      <Trash2 className="size-4" />
+                      删除所选（{b.selected.size}）
+                    </Button>
+                  </>
                 )}
               </div>
             </div>
@@ -651,6 +752,13 @@ function StrmContent() {
         deleting={b.deleting}
         onCancel={b.cancelDelete}
         onConfirm={(deleteCloud) => void b.confirmDelete(deleteCloud)}
+      />
+
+      <SyncTo115Dialog
+        target={syncTarget ? { labels: syncTarget.labels, count: syncTarget.refs.length } : null}
+        submitting={syncingTo115}
+        onCancel={() => setSyncTarget(null)}
+        onConfirm={(deleteAfter) => void confirmSync(deleteAfter)}
       />
 
       <StrmFileSheet
