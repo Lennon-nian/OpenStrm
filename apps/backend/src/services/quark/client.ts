@@ -326,19 +326,25 @@ function cacheKey(account: AccountQuark, segments: string[]): string {
 /**
  * 路径 → fid。从最长的已缓存前缀往下逐段列目录对名字（只缓存目录：文件路径在任务里都是一次性的）。
  * 根（空路径 / "/"）返回 fid "0"、entry null。段找不到抛 PermanentError：取直链的重试见到它就直接放弃。
+ * fresh：不信缓存，从根开始重新解析；这条路径（含上级）的旧缓存先删掉，解析不到时不会留下「其实已经没了」的旧 fid
  */
 export async function quarkResolvePath(
   account: AccountQuark,
   path: string,
   signal?: AbortSignal,
+  opts?: { fresh?: boolean },
 ): Promise<{ fid: string; entry: QuarkEntry | null }> {
   const segments = splitPath(path);
   if (segments.length === 0) return { fid: "0", entry: null };
 
+  if (opts?.fresh) {
+    for (let i = 1; i <= segments.length; i++) pathCache.delete(cacheKey(account, segments.slice(0, i)));
+  }
+
   let start = 0;
   let fid = "0";
   let entry: QuarkEntry | null = null;
-  for (let len = segments.length; len > 0; len--) {
+  for (let len = opts?.fresh ? 0 : segments.length; len > 0; len--) {
     const hit = pathCache.get(cacheKey(account, segments.slice(0, len)));
     if (hit) {
       start = len;

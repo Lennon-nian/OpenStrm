@@ -107,7 +107,7 @@ async function revert(job: Job, runId: string): Promise<void> {
   const ensureDir = async (abs: string): Promise<string> => {
     const hit = ctx.dirIds.get(abs);
     if (hit) return hit;
-    const node = await ctx.provider.resolvePath(abs, signal);
+    const node = await ctx.provider.resolvePath(abs, signal, { fresh: true });
     if (node?.isDir) {
       ctx.dirIds.set(abs, node.id);
       return node.id;
@@ -120,7 +120,7 @@ async function revert(job: Job, runId: string): Promise<void> {
   };
   const renameBack = async (it: OrganizeItem, at: string): Promise<boolean> => {
     if (!at) return false;
-    const node = await withRetry(ctx, () => ctx.provider.resolvePath(at, signal));
+    const node = await withRetry(ctx, () => ctx.provider.resolvePath(at, signal, { fresh: true }));
     if (!node) return false;
     // 原名已经被别的文件占了：网盘要么拒绝要么自己加 (1)，都不是退回
     const names = await withRetry(ctx, () => namesIn(ctx, dirOf(at)));
@@ -203,7 +203,7 @@ async function revert(job: Job, runId: string): Promise<void> {
         n++;
       } else if (it.action === "mkdir") {
         // 建过的目录（done，或上一轮因为不空留下的 skipped）：空了就删
-        const node = await withRetry(ctx, () => ctx.provider.resolvePath(it.dstPath, signal));
+        const node = await withRetry(ctx, () => ctx.provider.resolvePath(it.dstPath, signal, { fresh: true }));
         if (node?.isDir && (await withRetry(ctx, () => write.rmdirIfEmpty({ id: node.id, path: it.dstPath, isDir: true }, signal)))) {
           await mirrorRmdir(it.dstPath, { tasks: ctx.tasks, settings });
           updateItem(it.id, { status: "reverted", finishedAt: now(), error: "", errorKind: "" });
@@ -243,7 +243,7 @@ async function sweepLeftoverDirs(job: Job, ctx: ExecCtx, run: OrganizeRun, runId
   const touched = new Set<string>();
   for (const it of left) {
     try {
-      const node = await withRetry(ctx, () => ctx.provider.resolvePath(it.dstPath, signal));
+      const node = await withRetry(ctx, () => ctx.provider.resolvePath(it.dstPath, signal, { fresh: true }));
       if (!node?.isDir || !(await withRetry(ctx, () => write.rmdirIfEmpty({ id: node.id, path: it.dstPath, isDir: true }, signal)))) continue;
       await mirrorRmdir(it.dstPath, { tasks: ctx.tasks, settings: ctx.settings });
       updateItem(it.id, { status: "reverted", finishedAt: Math.floor(Date.now() / 1000), error: "", errorKind: "" });

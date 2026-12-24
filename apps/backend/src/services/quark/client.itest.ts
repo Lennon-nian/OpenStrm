@@ -276,3 +276,27 @@ test("列到的条数超过 _total 一整页还没到头：抛错，不把截断
     overrideTotal = null;
   }
 });
+
+test("fresh 解析不信路径缓存：目录在夸克里被删了，fresh 立刻找不到并清掉旧缓存（整理判断目标目录在不在用）", async () => {
+  clearQuarkCaches();
+  pathListCalls = [];
+  assert.equal((await quarkResolvePath(account, "tv/Show & Co")).fid, "d-show");
+  assert.equal(pathListCalls.length, 1);
+  // 模拟在夸克 App 里把目录删了：path_list 和列目录都看不到了
+  const savedDir = dirPaths["/tv/Show & Co"];
+  const savedTv = tree["d-tv"];
+  delete dirPaths["/tv/Show & Co"];
+  tree["d-tv"] = [];
+  try {
+    // 普通解析还拿缓存当它在（被删的旧 fid）
+    assert.equal((await quarkResolvePath(account, "tv/Show & Co")).fid, "d-show");
+    // fresh：按网盘现状重新解析，找不到
+    await assert.rejects(quarkResolvePath(account, "tv/Show & Co", undefined, { fresh: true }), PermanentError);
+    assert.equal(pathListCalls.length, 2, "fresh 不走缓存，重新问了网盘");
+    // 旧缓存已经清掉：之后普通解析也不会再拿旧 fid 当真
+    await assert.rejects(quarkResolvePath(account, "tv/Show & Co"), PermanentError);
+  } finally {
+    dirPaths["/tv/Show & Co"] = savedDir;
+    tree["d-tv"] = savedTv;
+  }
+});

@@ -657,19 +657,20 @@ export async function deletePaths(task: TaskDefinition, rels: string[], deleteCl
         if (provider) {
           const remotes = await collectRemoteFilesForDelete(task, mp.rel, tasks);
           // [自定义] 删的是目录时，若云盘上对应目录里的视频正好都在待删清单里，就连目录整棵删掉；
-          // 否则 115 上只删掉视频文件，原文件夹（空壳或只剩图片/附件）会一直留在网盘里
+          // 否则网盘上只删掉视频文件，原文件夹（空壳或只剩图片/附件）会一直留在网盘里。
+          // 115 和夸克都支持按目录删（夸克 /file/delete 删目录是整棵进回收站）；以前只放行 115，夸克删 strm 目录只删了视频、文件夹留着
           let folderRemoved = false;
-          if (st.isDirectory() && provider.kind === "115" && remotes.length > 0) {
+          if (st.isDirectory() && (provider.kind === "115" || provider.kind === "quark") && remotes.length > 0) {
             const origin = normalizePath(task.originPath);
             const remoteDir = origin === "/" ? `/${mp.rel}` : `${origin}/${mp.rel}`;
             const allInside = remotes.every((remote) => remote.startsWith(`${remoteDir}/`));
             if (allInside) {
               try {
-                const dirNode = await provider.resolvePath(remoteDir);
+                const dirNode = await provider.resolvePath(remoteDir, undefined, { fresh: true });
                 if (dirNode && dirNode.isDir) {
                   const expectedIds = new Set<string>();
                   for (const remote of remotes) {
-                    const n = await provider.resolvePath(remote);
+                    const n = await provider.resolvePath(remote, undefined, { fresh: true });
                     if (n) expectedIds.add(String(n.id));
                   }
                   if (await cloudFolderVideosCovered(provider, dirNode, expectedIds)) {
@@ -685,7 +686,7 @@ export async function deletePaths(task: TaskDefinition, rels: string[], deleteCl
           }
           if (!folderRemoved) {
             for (const remote of remotes) {
-              const node = await provider.resolvePath(remote);
+              const node = await provider.resolvePath(remote, undefined, { fresh: true });
               // 解析不到 = 网盘上已经没有这个文件。典型场景：同一个网盘视频被整理成两个 strm，
               // 删第一个时已经把网盘文件删了，删第二个时这里就是 null——当作成功跳过，让第二个 strm 也删掉
               if (!node) {
@@ -697,7 +698,7 @@ export async function deletePaths(task: TaskDefinition, rels: string[], deleteCl
               } catch (err) {
                 // 删除报错后再解析一次：若已不存在（另一条 strm / 并发已删 / 缓存里的旧节点），当成功处理；
                 // 仍在才是真失败，整项回滚——绝不因为"以为删了"而留下死链 strm 或漏删云盘文件
-                const still = await provider.resolvePath(remote).catch(() => null);
+                const still = await provider.resolvePath(remote, undefined, { fresh: true }).catch(() => null);
                 if (still) throw err;
                 log.info(`云盘删除报错但文件已不存在，视为成功 ← ${task.account} ${remote}`);
               }

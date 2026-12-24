@@ -237,9 +237,9 @@ export class QuarkProvider implements DriveProvider {
     this.write = new QuarkWrite(account);
   }
 
-  async resolvePath(path: string, signal?: AbortSignal): Promise<DriveNode | null> {
+  async resolvePath(path: string, signal?: AbortSignal, opts?: { fresh?: boolean }): Promise<DriveNode | null> {
     try {
-      const { fid, entry } = await quarkResolvePath(this.account, path, signal);
+      const { fid, entry } = await quarkResolvePath(this.account, path, signal, opts);
       return { id: fid, isDir: entry ? entry.isDir : true };
     } catch (err) {
       // 找不到、中间段是文件：都是「没有这个路径」
@@ -285,7 +285,8 @@ export class QuarkProvider implements DriveProvider {
 
   private async rootFid(path: string, id: string | undefined, signal?: AbortSignal): Promise<string> {
     if (id) return id;
-    const node = await this.resolvePath(path, signal);
+    // fresh：列子树按网盘现状找目录，不用 10 分钟的路径缓存（目录可能在夸克 App 里被删 / 改名了）
+    const node = await this.resolvePath(path, signal, { fresh: true });
     if (!node || !node.isDir) throw new RemoteDirNotFoundError(path);
     return node.id;
   }
@@ -335,6 +336,8 @@ export class QuarkProvider implements DriveProvider {
 /* ------------------------------- 写操作 ------------------------------- */
 
 const baseName = (p: string): string => p.slice(p.lastIndexOf("/") + 1);
+/** 上一级目录（"/电影/a.mp4" → "/电影"；"/a" → "/"） */
+const panParent = (p: string): string => (p.lastIndexOf("/") <= 0 ? "/" : p.slice(0, p.lastIndexOf("/")));
 const joinPan = (dir: string, name: string): string => (dir === "/" || dir === "" ? `/${name}` : `${dir}/${name}`);
 
 /** 夸克没有批量改名，逐个来（账号限流器管节奏）；移动 / 删除是异步任务，没完成就轮询 */
@@ -354,7 +357,7 @@ class QuarkWrite implements DriveWriteOps {
 
   async rename(node: WriteNode, newName: string, signal?: AbortSignal): Promise<{ id: string }> {
     await quarkRename(this.account, node.id, newName, signal);
-    if (node.isDir) forgetQuarkPaths(this.account, [node.path]);
+    if (node.isDir) forgetQuarkPaths(this.account, [node.path, joinPan(panParent(node.path), newName)]);
     return { id: node.id };
   }
 
@@ -364,7 +367,8 @@ class QuarkWrite implements DriveWriteOps {
     for (let i = 0; i < nodes.length; i += 50) {
       const batch = nodes.slice(i, i + 50);
       await this.settle(await quarkMove(this.account, batch.map((n) => n.id), to.id, signal), signal);
-      forgetQuarkPaths(this.account, batch.filter((n) => n.isDir).map((n) => n.path));
+      // 挪走的目录：旧路径和新路径的缓存都作废
+      forgetQuarkPaths(this.account, batch.filter((n) => n.isDir).flatMap((n) => [n.path, joinPan(to.path, baseName(n.path))]));
     }
     return nodes.map((n) => ({ id: n.id }));
   }
@@ -373,14 +377,15 @@ class QuarkWrite implements DriveWriteOps {
     const entries = await quarkListDir(this.account, node.id, signal);
     if (entries.length > 0) return false;
     await this.settle(await quarkDelete(this.account, [node.id], signal), signal);
-    forgetQuarkPaths(this.account, [node.path]);
+    forgetQuarkPaths(this.account, [node.path, panParent(node.path)]);
     return true;
   }
 
   /** 夸克的删除是进回收站 */
   async remove(node: WriteNode, signal?: AbortSignal): Promise<void> {
     await this.settle(await quarkDelete(this.account, [node.id], signal), signal);
-    forgetQuarkPaths(this.account, [node.path]);
+    // 父目录那条缓存也作废：删的可能是目录（整棵进回收站），也可能是空目录里最后一个文件，别让旧 fid 留在缓存里当「还在」
+    forgetQuarkPaths(this.account, [node.path, panParent(node.path)]);
   }
 }
 

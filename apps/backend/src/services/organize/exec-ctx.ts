@@ -53,7 +53,8 @@ export function noteMoved(ctx: ListCtx, from: string, to: string, name: string, 
 export async function dirIdOf(ctx: ListCtx, abs: string): Promise<string> {
   const hit = ctx.dirIds.get(abs);
   if (hit) return hit;
-  const node = await ctx.provider.resolvePath(abs, ctx.signal);
+  // fresh：别人可能在预览之后把目录删了 / 改名了（夸克 App、strm 页删云盘原文件），别拿缓存里的旧 fid 当「目录还在」
+  const node = await ctx.provider.resolvePath(abs, ctx.signal, { fresh: true });
   if (!node || !node.isDir) throw new StaleError(`网盘上没有目录 ${abs}`);
   ctx.dirIds.set(abs, node.id);
   return node.id;

@@ -88,7 +88,7 @@ export async function createRun(input: CreateRunInput): Promise<OrganizeRun> {
       const abs = absOf(task, p);
       let node: DriveNode | null;
       try {
-        node = await provider.resolvePath(abs);
+        node = await provider.resolvePath(abs, undefined, { fresh: true });
       } catch (err) {
         throw driveErrorToHttp(err, "检查范围目录失败");
       }
@@ -317,7 +317,7 @@ async function listOutsideUnitRoots(
     if (wanted.some((o) => o !== root && root.startsWith(`${o}/`))) continue;
     signal.throwIfAborted();
     try {
-      const node = await provider.resolvePath(absOf(state.task, root), signal);
+      const node = await provider.resolvePath(absOf(state.task, root), signal, { fresh: true });
       if (!node?.isDir) continue;
       const entries = await listTree(provider, state.task, root, signal, node.id);
       if (entries.filter((e) => !e.isDir).length > ORGANIZE_LIMITS.MAX_FILES) continue;
@@ -382,7 +382,7 @@ async function walkScope(provider: DriveProvider, task: TaskDefinition, run: Org
     await walkDir(run.scopePath);
   } else {
     for (const rel of run.scopePaths) {
-      const node = await provider.resolvePath(absOf(task, rel), signal);
+      const node = await provider.resolvePath(absOf(task, rel), signal, { fresh: true });
       if (!node) continue;
       if (node.isDir) await walkDir(rel, node.id);
       else push({ path: rel, isDir: false, id: node.id });
@@ -445,7 +445,8 @@ async function listOutsideDstDirs(
     let cur = dir;
     while (cur && !inScope(cur) && !listed.has(cur)) {
       signal.throwIfAborted();
-      const node = await provider.resolvePath(absOf(task, cur), signal);
+      // fresh：目标目录可能已经被删 / 改名（夸克路径缓存 10 分钟不会自己失效），必须按网盘现状判断在不在
+      const node = await provider.resolvePath(absOf(task, cur), signal, { fresh: true });
       if (node?.isDir) {
         if (fresh(cur, node.id)) out.push({ path: cur, isDir: true, id: node.id });
         for (const e of await provider.listDir(node.id, signal)) {

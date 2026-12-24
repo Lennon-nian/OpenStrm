@@ -88,7 +88,8 @@ async function execute(job: Job, runId: string, only: Set<string> | null): Promi
     setProgress(job, "apply", done, total, `建目录 ${it.dstPath}`);
     try {
       await withRetry(ctx, async () => {
-        const existing = await ctx.provider.resolvePath(it.dstPath, signal);
+        // fresh：目录可能已经被删了（缓存里还留着旧 fid），不能当成「已经在」跳过 mkdir
+        const existing = await ctx.provider.resolvePath(it.dstPath, signal, { fresh: true });
         if (existing?.isDir) {
           ctx.dirIds.set(it.dstPath, existing.id);
           updateItem(it.id, { status: "done", nodeId: existing.id, finishedAt: now(), error: "", errorKind: "" });
@@ -397,7 +398,7 @@ async function execute(job: Job, runId: string, only: Set<string> | null): Promi
     setProgress(job, "apply", done, total, `清理空目录 ${it.srcPath}`);
     try {
       await withRetry(ctx, async () => {
-        const node = it.nodeId ? { id: it.nodeId, isDir: true } : await ctx.provider.resolvePath(it.srcPath, signal);
+        const node = it.nodeId ? { id: it.nodeId, isDir: true } : await ctx.provider.resolvePath(it.srcPath, signal, { fresh: true });
         if (!node) {
           updateItem(it.id, { status: "skipped", error: "目录已不存在", errorKind: "stale" });
           return;

@@ -163,7 +163,11 @@ export interface DriveProvider {
   readonly rootId: string;
   /** id 就是路径（OpenList / CD2）：改名 / 移动后 id 跟着变，「id 不一样」不能当成「换了一个文件」 */
   readonly pathIds: boolean;
-  resolvePath(path: string, signal?: AbortSignal): Promise<DriveNode | null>;
+  /**
+   * fresh：绕过网盘客户端自己的路径缓存重新解析（夸克的路径缓存 10 分钟，别人在夸克 App / 别的页面把目录删了、改名了它不知道）。
+   * 整理预览 / 执行判断目标目录在不在、要它的 id 时用；别的网盘忽略
+   */
+  resolvePath(path: string, signal?: AbortSignal, opts?: { fresh?: boolean }): Promise<DriveNode | null>;
   /**
    * fresh：绕过网盘客户端自己的目录缓存（115 进程内缓存 5 分钟），整理动手前看目标目录有没有同名文件时用。
    * background：后台监控发的（夸克走 life 通道）；别家忽略
