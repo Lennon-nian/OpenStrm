@@ -75,8 +75,8 @@ export function RunView({
   const [patching, setPatching] = useState<ReadonlySet<string>>(new Set());
   /** 失败面板在放弃（要在网盘上改回原名） */
   const [panelWorking, setPanelWorking] = useState(false);
-  const fullSeq = useRef(0);
-  const sumSeq = useRef(0);
+  /** 详情 / 摘要共用的请求代号：任何一次新请求都让之前所有在途请求作废，保证最后一次发起的写入最新状态 */
+  const seq = useRef(0);
   const lastStatus = useRef<OrganizeRunStatus | null>(null);
   const reported = useRef(false);
   const logRef = useRef<HTMLPreElement>(null);
@@ -91,17 +91,17 @@ export function RunView({
   }, []);
 
   const load = useCallback(async () => {
-    const n = ++fullSeq.current;
+    const n = ++seq.current;
     try {
       const d = await api.organize.getRun(runId);
-      if (n !== fullSeq.current) return;
+      if (n !== seq.current) return;
       seen(d.run.status);
       setDetail(d);
       setVersion((v) => v + 1);
       setError(null);
       return d;
     } catch (err) {
-      if (n !== fullSeq.current) return;
+      if (n !== seq.current) return;
       setError(apiErrorMessage(err, "读取整理记录失败"));
     }
     return null;
@@ -109,10 +109,10 @@ export function RunView({
 
   /** 进行中只拉 run 和开关（不带单元和项）；一结束就拉一次完整详情，别拿「待执行 + 0 个单元」闪一下 */
   const loadSummary = useCallback(async () => {
-    const n = ++sumSeq.current;
+    const n = ++seq.current;
     try {
       const s = await api.organize.summary(runId);
-      if (n !== sumSeq.current) return;
+      if (n !== seq.current) return;
       seen(s.run.status);
       if (!isBusyStatus(s.run.status)) {
         void load();
