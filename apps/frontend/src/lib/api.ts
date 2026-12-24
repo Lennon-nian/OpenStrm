@@ -1288,18 +1288,44 @@ export const api = {
     retry: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/retry`)),
     remove: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/delete`)),
     syncCookies: () => data(axiosInstance.post<{ ok: boolean; changed: boolean; accounts: string[] }>("/api/crossdrive/sync-cookies")),
+    /** [自定义] 任务管理里已挂载的 115 目标任务（账号 + 挂载目录） */
+    targets: () =>
+      data(
+        axiosInstance.get<{
+          ok: boolean;
+          targets: Array<{
+            taskId: string;
+            account: string;
+            originPath: string;
+            targetDirId: string;
+            targetPath: string;
+            ready: boolean;
+            reason?: string;
+          }>;
+        }>("/api/crossdrive/115-targets"),
+      ),
     /** [自定义] 115 默认落点（115 任务挂载目录，如「115 音影」） */
-    defaultTarget: () =>
-      data(axiosInstance.get<{ ok: boolean; targetDirId: string; targetPath: string }>("/api/crossdrive/default-target")),
+    defaultTarget: (taskId?: string) =>
+      data(
+        axiosInstance.get<{ ok: boolean; targetDirId: string; targetPath: string }>(
+          `/api/crossdrive/default-target${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ""}`,
+        ),
+      ),
     /** [自定义] 列 115 网盘某目录下的子文件夹，供选择同步目标 */
-    folders: (parent = "0") =>
-      data(axiosInstance.get<{ ok: boolean; parent: string; folders: Array<{ id: string; name: string }> }>(`/api/crossdrive/115-folders?parent=${encodeURIComponent(parent)}`)),
+    folders: (parent = "0", taskId?: string) =>
+      data(
+        axiosInstance.get<{ ok: boolean; parent: string; folders: Array<{ id: string; name: string }> }>(
+          `/api/crossdrive/115-folders?parent=${encodeURIComponent(parent)}${taskId ? `&taskId=${encodeURIComponent(taskId)}` : ""}`,
+        ),
+      ),
     /** [自定义] strm 管理页：按 strm 内容 / 目录精确同步夸克资源到 115，可选同步后删夸克原文件 */
     syncFromStrm: (body: {
       refs: Array<{ taskId: string; path: string }>;
       deleteAfter: boolean;
       targetDirId?: string;
       targetPath?: string;
+      targetTaskId?: string;
+      targetAccount?: string;
     }) => data(axiosInstance.post<StrmSyncTo115Result>("/api/crossdrive/sync-from-strm", body, { timeout: 120_000 })),
   },
   docs: {

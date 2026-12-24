@@ -130,8 +130,8 @@ function StrmContent() {
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [cleanPreset, setCleanPreset] = useState<CleanArchivePreset | null>(null);
   const [cleanOpen, setCleanOpen] = useState(false);
-  /** [自定义] 同步到 115 弹框与提交状态 */
-  const [syncTarget, setSyncTarget] = useState<{ refs: StrmRef[]; labels: string[] } | null>(null);
+  /** [自定义] 同步到 115 弹框与提交状态；sourceAccounts 是这批 strm 所属夸克账号名 */
+  const [syncTarget, setSyncTarget] = useState<{ refs: StrmRef[]; labels: string[]; sourceAccounts: string[] } | null>(null);
   const [syncingTo115, setSyncingTo115] = useState(false);
   const [crossdriveReady, setCrossdriveReady] = useState<boolean | null>(null);
   /** 全部任务里折起来的组（任务 id） */
@@ -200,9 +200,11 @@ function StrmContent() {
   const openSync = useCallback(
     (refs: StrmRef[]) => {
       if (refs.length === 0) return;
-      setSyncTarget({ refs, labels: refs.slice(0, SYNC_LIST_MAX).map(displayPath) });
+      // 源由每个 strm 所属任务精确决定（多夸克账号时互不串味）
+      const sourceAccounts = [...new Set(refs.map((r) => taskOf(r.taskId)?.account).filter((a): a is string => !!a))];
+      setSyncTarget({ refs, labels: refs.slice(0, SYNC_LIST_MAX).map(displayPath), sourceAccounts });
     },
-    [displayPath],
+    [displayPath, taskOf],
   );
 
   /** [自定义] 提交同步到 115 */
@@ -216,6 +218,8 @@ function StrmContent() {
           deleteAfter,
           targetDirId: targetDir.id,
           targetPath: targetDir.path,
+          targetTaskId: targetDir.taskId,
+          targetAccount: targetDir.account,
         });
         if (res.synced.length > 0) {
           toast.success(
@@ -760,7 +764,7 @@ function StrmContent() {
       />
 
       <SyncTo115Dialog
-        target={syncTarget ? { labels: syncTarget.labels, count: syncTarget.refs.length } : null}
+        target={syncTarget ? { labels: syncTarget.labels, count: syncTarget.refs.length, sourceAccounts: syncTarget.sourceAccounts } : null}
         submitting={syncingTo115}
         onCancel={() => setSyncTarget(null)}
         onConfirm={(deleteAfter, targetDir) => void confirmSync(deleteAfter, targetDir)}

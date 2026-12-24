@@ -69,7 +69,7 @@ function dedupeTargets(targets: StrmSyncTarget[]): StrmSyncTarget[] {
 export async function syncStrmRefsTo115(
   refs: StrmSyncRef[],
   deleteAfter = false,
-  target?: { targetDirId?: string; targetPath?: string },
+  target?: { targetDirId?: string; targetPath?: string; targetTaskId?: string; targetAccount?: string },
 ): Promise<StrmSyncResult> {
   const result: StrmSyncResult = { ok: true, jobs: [], synced: [], skipped: [], deleteAfter };
   const siblings = listTasks();
@@ -145,6 +145,9 @@ export async function syncStrmRefsTo115(
         title: t.title,
         origin: "strm-sync",
         originRef: `strm:${t.taskId}`,
+        sourceAccount: t.taskAccount,
+        targetTaskId: target?.targetTaskId,
+        targetAccount: target?.targetAccount,
         targetDirId: target?.targetDirId,
         targetPath: target?.targetPath,
       });

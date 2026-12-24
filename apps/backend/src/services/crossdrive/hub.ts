@@ -55,6 +55,10 @@ export interface CreateHubJobPayload {
   file_size?: number;
   origin?: string;
   origin_ref?: string;
+  /** 任务级源端 cookie（多夸克账号场景）：空则 hub 回退全局 settings */
+  source_cookie?: string;
+  /** 任务级目标端 cookie（多 115 账号场景）：空则 hub 回退全局 settings */
+  target_cookie?: string;
 }
 
 export function hubBaseUrl(): string {

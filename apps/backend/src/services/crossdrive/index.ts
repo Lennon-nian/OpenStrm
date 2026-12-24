@@ -38,16 +38,29 @@ const watched = new Map<number, { title: string; source: string; target: string 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 const POLL_MS = 5000;
 
-/** 从 OpenStrm 账号表取两个网盘的 cookie，供同步到 hub */
-export function currentDriveCookies(): { quark?: string; "115"?: string } {
-  const out: { quark?: string; "115"?: string } = {};
-  for (const acc of listAccounts()) {
-    const cookie = (acc as { cookie?: string }).cookie;
-    if (!cookie) continue;
-    if (acc.accountType === "quark") out.quark = cookie;
-    if (acc.accountType === "115") out["115"] = cookie;
+/** 按账号名精确取某个网盘的 cookie；没给账号名时回退到该类型第一个有 cookie 的账号（兼容老调用） */
+export function cookieOfAccount(accountName?: string, accountType?: "quark" | "115"): string | undefined {
+  const all = listAccounts();
+  if (accountName) {
+    const acc = all.find((a) => a.name === accountName && (!accountType || a.accountType === accountType));
+    const cookie = (acc as { cookie?: string } | undefined)?.cookie;
+    if (cookie) return cookie;
+    log.warn({ accountName, accountType }, "跨盘复制找不到指定账号的 cookie，将回退默认账号");
   }
-  return out;
+  for (const acc of all) {
+    if (accountType && acc.accountType !== accountType) continue;
+    const cookie = (acc as { cookie?: string }).cookie;
+    if (cookie) return cookie;
+  }
+  return undefined;
+}
+
+/** 从 OpenStrm 账号表取两个网盘的 cookie，供同步到 hub 的全局 settings 兜底（hub 自身 UI 用） */
+export function currentDriveCookies(): { quark?: string; "115"?: string } {
+  return {
+    quark: cookieOfAccount(undefined, "quark"),
+    "115": cookieOfAccount(undefined, "115"),
+  };
 }
 
 export async function ensureCookiesSynced(force = false): Promise<boolean> {
@@ -59,9 +72,46 @@ export async function ensureCookiesSynced(force = false): Promise<boolean> {
   }
 }
 
-/** 115 任务（originPath 例如「115 音影」）对应的那个账号/任务 */
-function find115Task() {
-  return listTasks().find((t) => t.accountType === "115") ?? null;
+/** 115 任务（originPath 例如「115 音影」）。多盘时按 taskId / account 精确选择，不再默认取第一个 */
+function find115Task(taskId?: string, account?: string) {
+  const tasks = listTasks().filter((t) => t.accountType === "115");
+  if (taskId) return tasks.find((t) => t.id === taskId) ?? null;
+  if (account) return tasks.find((t) => t.account === account) ?? null;
+  return tasks[0] ?? null;
+}
+
+/**
+ * [自定义] 列出「任务管理里已配置挂载目录的 115 任务」，作为跨盘同步的可选目标。
+ * 只有正式建了 115 任务、挂了 originPath，同步过去才能被 115 任务监控扫到并生成 strm。
+ */
+export async function list115Targets(): Promise<
+  Array<{ taskId: string; account: string; originPath: string; targetDirId: string; targetPath: string; ready: boolean; reason?: string }>
+> {
+  const tasks = listTasks().filter((t) => t.accountType === "115");
+  const out: Array<{ taskId: string; account: string; originPath: string; targetDirId: string; targetPath: string; ready: boolean; reason?: string }> = [];
+  for (const task of tasks) {
+    const path = normalizePath(task.originPath).replace(/^\/+/, "");
+    const item = { taskId: task.id, account: task.account, originPath: task.originPath, targetDirId: "0", targetPath: "", ready: false, reason: undefined as string | undefined };
+    if (!path) {
+      item.reason = "任务未设置挂载目录";
+      out.push(item);
+      continue;
+    }
+    try {
+      const node = await providerForTask(task).resolvePath(path);
+      if (node?.isDir && node.id && node.id !== "0") {
+        item.targetDirId = String(node.id);
+        item.targetPath = path;
+        item.ready = true;
+      } else {
+        item.reason = "挂载目录在 115 网盘上不存在";
+      }
+    } catch (err) {
+      item.reason = `解析挂载目录失败：${err instanceof Error ? err.message : String(err)}`;
+    }
+    out.push(item);
+  }
+  return out;
 }
 
 /**
@@ -69,8 +119,8 @@ function find115Task() {
  * 这样同步过去就在媒体库目录里，能被 115 任务的监控扫到、生成 strm，而不是散落在 115 根目录。
  * 解析不到时退回根目录 "0"，绝不静默猜一个目录。
  */
-export async function default115Target(): Promise<{ targetDirId: string; targetPath: string }> {
-  const task = find115Task();
+export async function default115Target(taskId?: string): Promise<{ targetDirId: string; targetPath: string }> {
+  const task = find115Task(taskId);
   if (!task) return { targetDirId: "0", targetPath: "" };
   const path = normalizePath(task.originPath).replace(/^\/+/, "");
   if (!path) return { targetDirId: "0", targetPath: "" };
@@ -85,9 +135,9 @@ export async function default115Target(): Promise<{ targetDirId: string; targetP
   return { targetDirId: "0", targetPath: "" };
 }
 
-/** [自定义] 列出 115 网盘某目录下的子文件夹，供「同步到 115」弹框选择落点 */
-export async function list115Folders(parentId = "0"): Promise<Array<{ id: string; name: string }>> {
-  const task = find115Task();
+/** [自定义] 列出 115 网盘某目录下的子文件夹，供「同步到 115」弹框选择落点；按指定 115 任务账号操作 */
+export async function list115Folders(parentId = "0", taskId?: string): Promise<Array<{ id: string; name: string }>> {
+  const task = find115Task(taskId);
   if (!task) throw new Error("没有配置 115 网盘任务，无法列出目标目录");
   const entries = await providerForTask(task).listDir(parentId || "0", undefined, { fresh: true });
   return entries.filter((e) => e.isDir).map((e) => ({ id: e.id, name: e.name }));
@@ -109,21 +159,32 @@ export interface EnqueueCrossDriveInput {
   targetDirId?: string;
   /** 115 目标展示路径 */
   targetPath?: string;
+  /** 源夸克账号名（精确取该账号 cookie，多夸克盘时必填） */
+  sourceAccount?: string;
+  /** 目标 115 任务 id（精确取该任务的挂载目录与账号 cookie，多 115 盘时必填） */
+  targetTaskId?: string;
+  /** 目标 115 账号名（精确取该账号 cookie） */
+  targetAccount?: string;
   /** 来源标记 */
   origin?: string;
   originRef?: string;
 }
 
 /**
- * 提交一个夸克 → 115 的跨盘复制任务。先同步 cookie，再建任务并加入轮询。
+ * 提交一个夸克 → 115 的跨盘复制任务。先同步全局兜底 cookie，再按源/目标账号精确取 cookie
+ * 随任务传给 hub（任务级 cookie，多夸克 × 多 115 互不串味），最后建任务并加入轮询。
  * 返回 hub 的 job_id；失败抛错由调用方决定怎么提示（转存主流程不该被它带崩）。
  */
 export async function enqueueQuarkTo115(input: EnqueueCrossDriveInput): Promise<number> {
   await ensureCookiesSynced();
-  // 没指定目标目录时，默认落到 115 任务挂载的目录（如「115 音影」），与媒体库保持一致
-  const fallback = input.targetDirId ? null : await default115Target();
+  // 没指定目标目录时，默认落到所选 115 任务（或第一个 115 任务）挂载的目录，与媒体库保持一致
+  const fallback = input.targetDirId ? null : await default115Target(input.targetTaskId);
   const targetDirId = input.targetDirId || fallback!.targetDirId;
   const targetPath = input.targetPath || fallback!.targetPath;
+  const sourceCookie = cookieOfAccount(input.sourceAccount, "quark");
+  // 目标账号优先用显式 targetAccount，其次按 targetTaskId 找对应任务的账号
+  const targetTask = input.targetTaskId ? find115Task(input.targetTaskId) : null;
+  const targetCookie = cookieOfAccount(input.targetAccount || targetTask?.account, "115");
   const payload: CreateHubJobPayload = {
     source_provider: "quark",
     target_provider: "115",
@@ -139,6 +200,8 @@ export async function enqueueQuarkTo115(input: EnqueueCrossDriveInput): Promise<
     target_savepath: targetPath,
     origin: input.origin || "openstrm",
     origin_ref: input.originRef || "",
+    source_cookie: sourceCookie,
+    target_cookie: targetCookie,
   };
   const res = await hubCreateJob(payload);
   if (!res.ok || !res.job_id) throw new Error(res.msg || "hub 创建跨盘任务失败");
@@ -154,11 +217,13 @@ export async function enqueueQuarkTo115(input: EnqueueCrossDriveInput): Promise<
 
 /** 转存成功后为这批顶层条目各排一个复制任务；单个条目失败只记日志，不影响其它 */
 export async function enqueueTransferTo115(opts: {
-  task: { originPath: string; targetPath: string };
+  task: { originPath: string; targetPath: string; account?: string };
   subPath: string;
   items: Array<{ id: string; name: string; isDir: boolean; size?: number }>;
   origin?: string;
   originRef?: string;
+  targetTaskId?: string;
+  targetAccount?: string;
 }): Promise<number[]> {
   const jobs: number[] = [];
   const dir = opts.subPath ? `${opts.task.originPath}/${opts.subPath}` : opts.task.originPath;
@@ -172,6 +237,9 @@ export async function enqueueTransferTo115(opts: {
         filename: item.name,
         title: item.name,
         fileSize: item.size,
+        sourceAccount: opts.task.account,
+        targetTaskId: opts.targetTaskId,
+        targetAccount: opts.targetAccount,
         origin: opts.origin || "transfer",
         originRef: opts.originRef,
       });

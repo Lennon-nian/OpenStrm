@@ -2,6 +2,7 @@
  * 夸克 → 115 跨盘复制路由（对接独立容器 115-media-hub）。
  *
  * - GET  /api/crossdrive/status             hub 可用性与能力矩阵
+ * - GET  /api/crossdrive/115-targets        列任务管理里已挂载的 115 目标任务（账号+挂载目录），供选择同步目标
  * - GET  /api/crossdrive/default-target     115 默认落点（115 任务挂载目录）
  * - GET  /api/crossdrive/115-folders        列 115 网盘子目录，供选择同步目标
  * - GET  /api/crossdrive/jobs               任务列表
@@ -23,6 +24,7 @@ import {
   default115Target,
   ensureCookiesSynced,
   enqueueQuarkTo115,
+  list115Targets,
   list115Folders,
   hubCapabilities,
   hubCancelJob,
@@ -45,6 +47,9 @@ const createBody = z.object({
   /** 115 目标目录 id，不填则默认 115 任务挂载目录 */
   targetDirId: z.string().optional(),
   targetPath: z.string().optional(),
+  /** 目标 115 任务 id / 账号（多 115 盘时精确选择） */
+  targetTaskId: z.string().optional(),
+  targetAccount: z.string().optional(),
   title: z.string().trim().optional(),
 });
 
@@ -72,10 +77,20 @@ export default async function (fastify: FastifyInstance) {
     }
   });
 
-  /** 115 默认落点（来自 115 任务挂载目录，如「115 音影」） */
-  fastify.get("/api/crossdrive/default-target", { preHandler: [fastify.authenticate] }, async () => {
+  /** 任务管理里已配置挂载目录的 115 目标任务（账号 + 远程路径），供「同步到 115」选择目标 */
+  fastify.get("/api/crossdrive/115-targets", { preHandler: [fastify.authenticate] }, async () => {
     try {
-      return { ok: true, ...(await default115Target()) };
+      return { ok: true, targets: await list115Targets() };
+    } catch (err) {
+      throw new HttpError(502, `获取 115 目标任务失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  /** 115 默认落点（来自 115 任务挂载目录，如「115 音影」） */
+  fastify.get("/api/crossdrive/default-target", { preHandler: [fastify.authenticate] }, async (request) => {
+    const q = request.query as { taskId?: string };
+    try {
+      return { ok: true, ...(await default115Target(q.taskId)) };
     } catch (err) {
       throw new HttpError(502, `获取 115 默认目标目录失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -83,9 +98,9 @@ export default async function (fastify: FastifyInstance) {
 
   /** 列 115 网盘某目录下的子文件夹，供同步弹框选择具体落点 */
   fastify.get("/api/crossdrive/115-folders", { preHandler: [fastify.authenticate] }, async (request) => {
-    const q = request.query as { parent?: string };
+    const q = request.query as { parent?: string; taskId?: string };
     try {
-      const folders = await list115Folders(q.parent || "0");
+      const folders = await list115Folders(q.parent || "0", q.taskId);
       return { ok: true, parent: q.parent || "0", folders };
     } catch (err) {
       throw new HttpError(502, `列出 115 目录失败：${err instanceof Error ? err.message : String(err)}`);
@@ -115,12 +130,20 @@ export default async function (fastify: FastifyInstance) {
         deleteAfter: z.boolean().optional().default(false),
         targetDirId: z.string().trim().optional(),
         targetPath: z.string().trim().optional(),
+        /** 目标 115 任务 id（来自任务管理里已挂载的目录） */
+        targetTaskId: z.string().trim().optional(),
+        targetAccount: z.string().trim().optional(),
       }),
       request.body,
       "body",
     );
     try {
-      return await syncStrmRefsTo115(body.refs, body.deleteAfter, { targetDirId: body.targetDirId, targetPath: body.targetPath });
+      return await syncStrmRefsTo115(body.refs, body.deleteAfter, {
+        targetDirId: body.targetDirId,
+        targetPath: body.targetPath,
+        targetTaskId: body.targetTaskId,
+        targetAccount: body.targetAccount,
+      });
     } catch (err) {
       if (err instanceof HttpError) throw err;
       throw new HttpError(502, `提交同步到 115 失败：${err instanceof Error ? err.message : String(err)}`);
@@ -133,6 +156,7 @@ export default async function (fastify: FastifyInstance) {
     let isDir = Boolean(body.isDir);
     let filename = body.title || "";
     let sourcePath = body.path || "";
+    let sourceAccount = "";
     const fileSize = -1;
 
     if (!sourceFileId) {
@@ -140,6 +164,7 @@ export default async function (fastify: FastifyInstance) {
       const task = getTask(body.taskId);
       if (!task) throw new HttpError(404, `任务不存在：${body.taskId}`);
       if (task.accountType !== "quark") throw new HttpError(400, "跨盘复制的源目前只支持夸克网盘");
+      sourceAccount = task.account;
       const provider = providerForTask(task);
       const full = body.path ? `${task.originPath}/${body.path.replace(/^\/+/, "")}` : task.originPath;
       const node = await provider.resolvePath(full);
@@ -158,6 +183,9 @@ export default async function (fastify: FastifyInstance) {
         filename,
         title: body.title || filename,
         fileSize,
+        sourceAccount,
+        targetTaskId: body.targetTaskId,
+        targetAccount: body.targetAccount,
         targetDirId: body.targetDirId,
         targetPath: body.targetPath,
         origin: "manual",
