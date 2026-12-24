@@ -11,8 +11,9 @@
  */
 import { moduleLogger } from "../../lib/logger.js";
 import { listAccounts } from "../../db/repositories/accounts.js";
-import { getTask } from "../../db/repositories/tasks.js";
+import { getTask, listTasks } from "../../db/repositories/tasks.js";
 import { providerForTask } from "../drive/registry.js";
+import { normalizePath } from "../drive/types.js";
 import { notify } from "../notify.js";
 import { finishDeleteIntent, getPendingDeleteIntent, listPendingDeleteIntentJobIds, pendingDeleteIntentJobIds, type DeleteIntent } from "./intents.js";
 import {
@@ -58,6 +59,40 @@ export async function ensureCookiesSynced(force = false): Promise<boolean> {
   }
 }
 
+/** 115 任务（originPath 例如「115 音影」）对应的那个账号/任务 */
+function find115Task() {
+  return listTasks().find((t) => t.accountType === "115") ?? null;
+}
+
+/**
+ * [自定义] 跨盘复制的默认落点：115 任务配置的 originPath（如「115 音影」）对应的真实目录 id。
+ * 这样同步过去就在媒体库目录里，能被 115 任务的监控扫到、生成 strm，而不是散落在 115 根目录。
+ * 解析不到时退回根目录 "0"，绝不静默猜一个目录。
+ */
+export async function default115Target(): Promise<{ targetDirId: string; targetPath: string }> {
+  const task = find115Task();
+  if (!task) return { targetDirId: "0", targetPath: "" };
+  const path = normalizePath(task.originPath).replace(/^\/+/, "");
+  if (!path) return { targetDirId: "0", targetPath: "" };
+  try {
+    const node = await providerForTask(task).resolvePath(path);
+    if (node?.isDir && node.id && node.id !== "0") {
+      return { targetDirId: String(node.id), targetPath: path };
+    }
+  } catch (err) {
+    log.warn({ err, path }, "解析 115 默认目标目录失败，回退根目录");
+  }
+  return { targetDirId: "0", targetPath: "" };
+}
+
+/** [自定义] 列出 115 网盘某目录下的子文件夹，供「同步到 115」弹框选择落点 */
+export async function list115Folders(parentId = "0"): Promise<Array<{ id: string; name: string }>> {
+  const task = find115Task();
+  if (!task) throw new Error("没有配置 115 网盘任务，无法列出目标目录");
+  const entries = await providerForTask(task).listDir(parentId || "0", undefined, { fresh: true });
+  return entries.filter((e) => e.isDir).map((e) => ({ id: e.id, name: e.name }));
+}
+
 export interface EnqueueCrossDriveInput {
   /** 夸克网盘上的真实文件/目录 fid */
   sourceFileId: string;
@@ -85,6 +120,10 @@ export interface EnqueueCrossDriveInput {
  */
 export async function enqueueQuarkTo115(input: EnqueueCrossDriveInput): Promise<number> {
   await ensureCookiesSynced();
+  // 没指定目标目录时，默认落到 115 任务挂载的目录（如「115 音影」），与媒体库保持一致
+  const fallback = input.targetDirId ? null : await default115Target();
+  const targetDirId = input.targetDirId || fallback!.targetDirId;
+  const targetPath = input.targetPath || fallback!.targetPath;
   const payload: CreateHubJobPayload = {
     source_provider: "quark",
     target_provider: "115",
@@ -96,8 +135,8 @@ export async function enqueueQuarkTo115(input: EnqueueCrossDriveInput): Promise<
     // hub 把 file_size=0 当成「已知大小 0」，会在下载完后报「下载不完整（N/0 字节）」；
     // 不知道大小时传 -1，让 hub 从源端元信息探测真实大小
     file_size: input.fileSize && input.fileSize > 0 ? input.fileSize : -1,
-    target_dir_id: input.targetDirId || "0",
-    target_path: input.targetPath || "",
+    target_dir_id: targetDirId,
+    target_savepath: targetPath,
     origin: input.origin || "openstrm",
     origin_ref: input.originRef || "",
   };

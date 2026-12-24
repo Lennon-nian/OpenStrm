@@ -43,7 +43,7 @@ import { cn } from "@/lib/utils";
 import { useStrmBrowser, type StrmRow } from "./use-strm-browser";
 import { afterMenuClosed, type EntryActions, type EntryGroup, type EntryViewProps } from "./components/entry-actions";
 import { DELETE_LIST_MAX, DeleteStrmDialog } from "./components/DeleteStrmDialog";
-import { SYNC_LIST_MAX, SyncTo115Dialog } from "./components/SyncTo115Dialog";
+import { SYNC_LIST_MAX, SyncTo115Dialog, type SyncTargetDir } from "./components/SyncTo115Dialog";
 import { StrmList } from "./components/StrmList";
 import { GridSkeleton, StrmGrid } from "./components/StrmGrid";
 import { ViewSwitch, useStrmView } from "./components/ViewSwitch";
@@ -207,11 +207,16 @@ function StrmContent() {
 
   /** [自定义] 提交同步到 115 */
   const confirmSync = useCallback(
-    async (deleteAfter: boolean) => {
+    async (deleteAfter: boolean, targetDir: SyncTargetDir) => {
       if (!syncTarget) return;
       setSyncingTo115(true);
       try {
-        const res = await api.crossdrive.syncFromStrm({ refs: syncTarget.refs, deleteAfter });
+        const res = await api.crossdrive.syncFromStrm({
+          refs: syncTarget.refs,
+          deleteAfter,
+          targetDirId: targetDir.id,
+          targetPath: targetDir.path,
+        });
         if (res.synced.length > 0) {
           toast.success(
             `已提交 ${res.synced.length} 个同步任务${deleteAfter ? "（同步成功后删除夸克原文件）" : ""}`,
@@ -758,7 +763,7 @@ function StrmContent() {
         target={syncTarget ? { labels: syncTarget.labels, count: syncTarget.refs.length } : null}
         submitting={syncingTo115}
         onCancel={() => setSyncTarget(null)}
-        onConfirm={(deleteAfter) => void confirmSync(deleteAfter)}
+        onConfirm={(deleteAfter, targetDir) => void confirmSync(deleteAfter, targetDir)}
       />
 
       <StrmFileSheet

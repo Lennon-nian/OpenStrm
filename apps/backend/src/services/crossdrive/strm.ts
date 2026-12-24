@@ -66,7 +66,11 @@ function dedupeTargets(targets: StrmSyncTarget[]): StrmSyncTarget[] {
   return list.filter((t) => !dirs.some((d) => d !== t.remotePath && t.remotePath.startsWith(`${d}/`)));
 }
 
-export async function syncStrmRefsTo115(refs: StrmSyncRef[], deleteAfter = false): Promise<StrmSyncResult> {
+export async function syncStrmRefsTo115(
+  refs: StrmSyncRef[],
+  deleteAfter = false,
+  target?: { targetDirId?: string; targetPath?: string },
+): Promise<StrmSyncResult> {
   const result: StrmSyncResult = { ok: true, jobs: [], synced: [], skipped: [], deleteAfter };
   const siblings = listTasks();
   const byTask = new Map<string, string[]>();
@@ -141,6 +145,8 @@ export async function syncStrmRefsTo115(refs: StrmSyncRef[], deleteAfter = false
         title: t.title,
         origin: "strm-sync",
         originRef: `strm:${t.taskId}`,
+        targetDirId: target?.targetDirId,
+        targetPath: target?.targetPath,
       });
       if (deleteAfter) {
         const items: DeleteIntentItem[] = [{ id: t.nodeId, path: t.remotePath, isDir: t.isDir }];

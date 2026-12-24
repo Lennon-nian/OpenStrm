@@ -2,6 +2,8 @@
  * 夸克 → 115 跨盘复制路由（对接独立容器 115-media-hub）。
  *
  * - GET  /api/crossdrive/status             hub 可用性与能力矩阵
+ * - GET  /api/crossdrive/default-target     115 默认落点（115 任务挂载目录）
+ * - GET  /api/crossdrive/115-folders        列 115 网盘子目录，供选择同步目标
  * - GET  /api/crossdrive/jobs               任务列表
  * - POST /api/crossdrive/jobs               手动从夸克网盘路径提交复制任务
  * - POST /api/crossdrive/sync-from-strm     从 strm 管理页按条目同步夸克资源到 115，可选同步后删夸克原文件
@@ -18,8 +20,10 @@ import { listAccounts } from "../../db/repositories/accounts.js";
 import { getTask } from "../../db/repositories/tasks.js";
 import { providerForTask } from "../../services/drive/registry.js";
 import {
+  default115Target,
   ensureCookiesSynced,
   enqueueQuarkTo115,
+  list115Folders,
   hubCapabilities,
   hubCancelJob,
   hubDeleteJob,
@@ -38,8 +42,9 @@ const createBody = z.object({
   /** 相对任务 originPath 的路径 */
   path: z.string().optional(),
   isDir: z.boolean().optional(),
-  /** 115 目标目录 id，默认根目录 "0" */
+  /** 115 目标目录 id，不填则默认 115 任务挂载目录 */
   targetDirId: z.string().optional(),
+  targetPath: z.string().optional(),
   title: z.string().trim().optional(),
 });
 
@@ -67,6 +72,26 @@ export default async function (fastify: FastifyInstance) {
     }
   });
 
+  /** 115 默认落点（来自 115 任务挂载目录，如「115 音影」） */
+  fastify.get("/api/crossdrive/default-target", { preHandler: [fastify.authenticate] }, async () => {
+    try {
+      return { ok: true, ...(await default115Target()) };
+    } catch (err) {
+      throw new HttpError(502, `获取 115 默认目标目录失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  /** 列 115 网盘某目录下的子文件夹，供同步弹框选择具体落点 */
+  fastify.get("/api/crossdrive/115-folders", { preHandler: [fastify.authenticate] }, async (request) => {
+    const q = request.query as { parent?: string };
+    try {
+      const folders = await list115Folders(q.parent || "0");
+      return { ok: true, parent: q.parent || "0", folders };
+    } catch (err) {
+      throw new HttpError(502, `列出 115 目录失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
   fastify.get("/api/crossdrive/jobs", { preHandler: [fastify.authenticate] }, async (request) => {
     const q = request.query as { limit?: string };
     const limit = Math.max(1, Math.min(200, Number(q.limit) || 50));
@@ -88,12 +113,14 @@ export default async function (fastify: FastifyInstance) {
       z.object({
         refs: z.array(z.object({ taskId: z.string().trim().min(1), path: z.string().min(1).max(4096) })).min(1, "refs is required").max(100),
         deleteAfter: z.boolean().optional().default(false),
+        targetDirId: z.string().trim().optional(),
+        targetPath: z.string().trim().optional(),
       }),
       request.body,
       "body",
     );
     try {
-      return await syncStrmRefsTo115(body.refs, body.deleteAfter);
+      return await syncStrmRefsTo115(body.refs, body.deleteAfter, { targetDirId: body.targetDirId, targetPath: body.targetPath });
     } catch (err) {
       if (err instanceof HttpError) throw err;
       throw new HttpError(502, `提交同步到 115 失败：${err instanceof Error ? err.message : String(err)}`);
@@ -131,7 +158,8 @@ export default async function (fastify: FastifyInstance) {
         filename,
         title: body.title || filename,
         fileSize,
-        targetDirId: body.targetDirId || "0",
+        targetDirId: body.targetDirId,
+        targetPath: body.targetPath,
         origin: "manual",
       });
       return { ok: true, job_id: jobId };
