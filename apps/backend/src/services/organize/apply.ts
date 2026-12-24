@@ -23,6 +23,7 @@ import { copyLayout, log, deps, type Job, jobs, beginOp, assertNoOps, jobLog, se
 import { type DirEntryRef, type ListCtx, type ExecCtx, listCtx, noteRenamed, noteRemoved, noteMoved, dirIdOf, namesIn, nodeOf, occupied, clashError, withRetry } from "./exec-ctx.js";
 import { organizedVideos } from "./hints.js";
 import { parseRules } from "./rules.js";
+import { scheduleRmdirRetry } from "./rmdir-retry.js";
 import { resolveOrganizeSettings } from "./settings.js";
 
 async function execute(job: Job, runId: string, only: Set<string> | null): Promise<void> {
@@ -408,7 +409,7 @@ async function execute(job: Job, runId: string, only: Set<string> | null): Promi
           updateItem(it.id, { status: "done", nodeId: node.id, finishedAt: now(), error: "", errorKind: "" });
           done++;
           await mirrorRmdir(it.srcPath, { tasks: ctx.tasks, settings });
-        } else updateItem(it.id, { status: "skipped", error: provider.kind === "115" ? "目录不是空的（115 的目录信息有几分钟缓存，刚挪走的可能还显示在里面）" : "目录不是空的", errorKind: "transient" });
+        } else updateItem(it.id, { status: "skipped", error: provider.kind === "115" ? "目录不是空的（115 的目录信息有几分钟缓存，刚挪走的可能还显示在里面）" : "目录不是空的（网盘目录列表可能有延迟，刚挪走的可能还显示在里面）", errorKind: "transient" });
       });
     } catch (err) {
       if (isAbortError(err) || signal.aborted) throw err;
@@ -463,6 +464,14 @@ function finishApply(job: Job, runId: string, outcome: { fatal: string | null; a
   releaseHeldCopies(run);
   // 执行过就不能再改单元了，预览留在内存里的单元结构可以放掉
   if (moved > 0 || !outcome.fatal) planStates.delete(runId);
+  // 源目录腾空时列目录可能还看到刚挪走的文件（夸克 / 115 的目录列表有延迟）：收尾后隔一会儿再看几轮，空了就删掉
+  if (!outcome.fatal && !outcome.aborted && items.some((it) => it.action === "rmdir" && it.status === "skipped" && it.errorKind === "transient")) {
+    try {
+      scheduleRmdirRetry(runId, providerForTask(task, "write").kind, 0);
+    } catch {
+      /* 账号 / 任务刚被删：没有可复查的了 */
+    }
+  }
   if (!outcome.aborted) {
     void deps.notify({ type: "organize-done", task, runId, units: stats.units, done: stats.done, failed: stats.failed, failedByKind: stats.failedByKind, notReverted: 0 });
   }
