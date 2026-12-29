@@ -26,6 +26,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { InputGroup, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ShareDetailDialog } from "@/components/ShareDetailDialog";
+import { FollowAddDialog } from "@/components/FollowAddDialog";
 import { LibraryHits, type LibraryHitsSummary } from "@/components/LibraryHits";
 import { AddOfflineTaskDialog } from "@/app/offline/components/AddOfflineTaskDialog";
 import { useShareDetail } from "@/hooks/use-share-detail";
@@ -122,6 +123,8 @@ function SearchView() {
   const [openingKey, setOpeningKey] = useState<string | null>(null);
   /** 影库那一块搜到多少：没配 PanSou 时据此决定下面说什么 */
   const [libSummary, setLibSummary] = useState<LibraryHitsSummary | null>(null);
+  /** [自定义] 点了「加入追更」的那条分享：不先转存，弹框里选追更到哪个任务 */
+  const [followTarget, setFollowTarget] = useState<ResourceHit | null>(null);
 
   const share = useShareDetail();
   const linkCheck = useLinkCheck(config?.checkLinks === true);
@@ -639,6 +642,7 @@ function SearchView() {
                     offlineAccounts={offlineAccounts ?? NO_ACCOUNTS}
                     opening={openingKey === hit.key && share.loading}
                     onShare={openShare}
+                    onFollow={setFollowTarget}
                     onOffline={openOffline}
                   />
                 ))}
@@ -686,6 +690,15 @@ function SearchView() {
       )}
 
       <ShareDetailDialog {...share.dialogProps} />
+      <FollowAddDialog
+        open={followTarget !== null}
+        onOpenChange={(o) => {
+          if (!o) setFollowTarget(null);
+        }}
+        shareUrl={followTarget?.url ?? ""}
+        receiveCode={followTarget?.password}
+        kind={followTarget?.kind === "quark" || followTarget?.kind === "115" ? followTarget.kind : undefined}
+      />
       <AddOfflineTaskDialog
         open={offline.open}
         onOpenChange={(open) => setOffline((o) => ({ ...o, open }))}

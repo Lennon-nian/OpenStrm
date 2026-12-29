@@ -169,6 +169,27 @@ export interface CrossDriveJob {
   updated_at?: string;
   /** [自定义] 同步完成后是否会自动删除夸克原文件 */
   delete_after?: boolean;
+  /** [自定义] 部分失败等错误信息（上游原始字段） */
+  error_message?: string;
+  /** [自定义] 解析后的 result_json */
+  result?: {
+    status?: string;
+    files_total?: number;
+    files_done?: number;
+    files_skipped?: number;
+    files_failed?: number;
+    dir_failed?: number;
+    failures?: Array<{ rel_path?: string; message?: string; reason?: string; hint?: string }>;
+    [key: string]: unknown;
+  };
+  /** [自定义] 是否部分完成（有文件失败） */
+  partial?: boolean;
+  /** [自定义] 失败文件明细 */
+  failures?: Array<{ rel_path?: string; message?: string; reason?: string; hint?: string }>;
+  /** [自定义] 失败数（明细条数与 files_failed 取大） */
+  failure_count?: number;
+  /** [自定义] 同步后删源意图的处理结果 */
+  delete_intent?: { status: string; detail: string } | null;
 }
 
 /** strm 页「同步到 115」的提交结果 */
@@ -1294,6 +1315,10 @@ export const api = {
     create: (body: { taskId?: string; sourceFileId?: string; path?: string; isDir?: boolean; targetDirId?: string; title?: string }) =>
       data(axiosInstance.post<{ ok: boolean; job_id: number }>("/api/crossdrive/jobs", body)),
     cancel: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/cancel`)),
+    /** [自定义] 暂停运行中的任务（hub 保留断点） */
+    pause: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/pause`)),
+    /** [自定义] 继续已暂停的任务，从断点续传 */
+    resume: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/resume`)),
     retry: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/retry`)),
     remove: (id: number) => data(axiosInstance.post<{ ok: boolean; msg?: string }>(`/api/crossdrive/jobs/${id}/delete`)),
     syncCookies: () => data(axiosInstance.post<{ ok: boolean; changed: boolean; accounts: string[] }>("/api/crossdrive/sync-cookies")),

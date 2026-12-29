@@ -9,6 +9,8 @@
  * - POST /api/crossdrive/jobs               手动从夸克网盘路径提交复制任务
  * - POST /api/crossdrive/sync-from-strm     从 strm 管理页按条目同步夸克资源到 115，可选同步后删夸克原文件
  * - POST /api/crossdrive/jobs/:id/cancel    取消
+ * - POST /api/crossdrive/jobs/:id/pause     暂停（保留断点）
+ * - POST /api/crossdrive/jobs/:id/resume    继续（断点续传）
  * - POST /api/crossdrive/jobs/:id/retry     重试
  * - POST /api/crossdrive/jobs/:id/delete    删除任务记录
  * - POST /api/crossdrive/sync-cookies       把 OpenStrm 的网盘 cookie 同步到 hub
@@ -17,6 +19,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { HttpError } from "../../lib/http-error.js";
 import { parse } from "../../lib/validate.js";
+import { sqlite } from "../../db/client.js";
 import { listAccounts } from "../../db/repositories/accounts.js";
 import { getTask } from "../../db/repositories/tasks.js";
 import { providerForTask } from "../../services/drive/registry.js";
@@ -28,6 +31,8 @@ import {
   list115Folders,
   hubCapabilities,
   hubCancelJob,
+  hubPauseJob,
+  hubResumeJob,
   hubDeleteJob,
   hubListJobs,
   hubRetryJob,
@@ -113,9 +118,41 @@ export default async function (fastify: FastifyInstance) {
     try {
       const res = await hubListJobs(limit);
       const pending = pendingDeleteIntentJobIds();
+      // [自定义] 把 result_json 解析成结构化字段：失败明细 / 是否部分完成 / 删源意图处理结果，
+      // 供跨盘复制页「查看失败原因」弹窗与「部分完成」徽标使用
+      let intents = new Map<number, { status: string; detail: string }>();
+      try {
+        intents = new Map(
+          (sqlite.prepare("SELECT job_id, status, detail FROM crossdrive_delete_intents").all() as Array<{ job_id: number; status: string; detail: string }>).map(
+            (r) => [Number(r.job_id), { status: String(r.status || ""), detail: String(r.detail || "") }],
+          ),
+        );
+      } catch {
+        /* 意图表还没建好时不影响列表 */
+      }
       return {
         ...res,
-        jobs: (res.jobs || []).map((j) => ({ ...j, delete_after: pending.has(Number(j.id)) })),
+        jobs: (res.jobs || []).map((j) => {
+          let result: Record<string, unknown> = {};
+          try {
+            const parsed = JSON.parse(String(j.result_json || "{}"));
+            if (parsed && typeof parsed === "object") result = parsed as Record<string, unknown>;
+          } catch {
+            result = {};
+          }
+          const failures = Array.isArray(result.failures) ? result.failures : [];
+          const failedCount = Number(result.files_failed || 0) + Number(result.dir_failed || 0);
+          const partial = String(result.status || "").toLowerCase() === "partial" || failedCount > 0;
+          return {
+            ...j,
+            result,
+            partial,
+            failures,
+            failure_count: Math.max(failures.length, failedCount),
+            delete_after: pending.has(Number(j.id)),
+            delete_intent: intents.get(Number(j.id)) || null,
+          };
+        }),
       };
     } catch (err) {
       throw new HttpError(502, `跨盘复制服务不可用：${err instanceof Error ? err.message : String(err)}`);
@@ -198,6 +235,8 @@ export default async function (fastify: FastifyInstance) {
 
   for (const [action, fn] of [
     ["cancel", hubCancelJob],
+    ["pause", hubPauseJob],
+    ["resume", hubResumeJob],
     ["retry", hubRetryJob],
     ["delete", hubDeleteJob],
   ] as const) {

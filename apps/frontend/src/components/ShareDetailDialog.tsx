@@ -30,6 +30,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DirectoryPickerDialog } from "@/components/DirectoryPickerDialog";
 import { SaveToDriveDialog, type SaveToTaskChoice } from "@/components/SaveToDriveDialog";
+import { FollowAddDialog } from "@/components/FollowAddDialog";
 
 export type { ShareEntry } from "@/lib/api";
 
@@ -94,6 +95,7 @@ export function ShareDetailDialog({
   const [saving, setSaving] = useState(false);
   const [showDirPicker, setShowDirPicker] = useState(false);
   const [showSaveToTask, setShowSaveToTask] = useState(false);
+  const [showFollowAdd, setShowFollowAdd] = useState(false);
   const [addingToLibrary, setAddingToLibrary] = useState(false);
 
   const title = shareInfo?.title || "分享";
@@ -540,6 +542,22 @@ export function ShareDetailDialog({
             </div>
           </div>
         )}
+        {shareLink.trim() && (
+          <div className="flex items-center justify-between gap-2 border-t pt-3 flex-wrap">
+            <span className="text-xs text-muted-foreground">
+              {breadcrumb.length > 1 ? `当前目录：${breadcrumb.slice(1).map((b) => b.name).join(" / ")}` : "当前：分享根目录"}
+            </span>
+            <Button
+              variant="outline"
+              onClick={() => setShowFollowAdd(true)}
+              disabled={saving}
+              title="不用先转存，只订阅后续新增；现有文件不重复转存、也不会改动 Strm 管理里已有的文件"
+            >
+              <Rss className="h-4 w-4 mr-2" />
+              只加入追更
+            </Button>
+          </div>
+        )}
       </DialogContent>
       <DirectoryPickerDialog
         open={showDirPicker}
@@ -553,6 +571,15 @@ export function ShareDetailDialog({
         selectedCount={selectedItems.size}
         followHint={followHint}
         kind={shareInfo?.kind}
+      />
+      <FollowAddDialog
+        open={showFollowAdd}
+        onOpenChange={setShowFollowAdd}
+        shareUrl={shareLink.trim()}
+        kind={shareInfo?.kind}
+        watchCid={currentDirId || "0"}
+        watchPath={breadcrumb.slice(1).map((b) => b.name).join("/")}
+        name={breadcrumb.length > 1 ? `${title} / ${breadcrumb.slice(1).map((b) => b.name).join("/")}` : title}
       />
       <FollowRelinkDialog
         follow={relinkTarget}

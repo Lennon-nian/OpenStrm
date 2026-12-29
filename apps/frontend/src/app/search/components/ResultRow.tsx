@@ -2,7 +2,7 @@
 
 import { memo, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { CloudDownload, Copy, Download, ExternalLink, KeyRound, Loader2, MoreHorizontal } from "lucide-react";
+import { CloudDownload, Copy, Download, ExternalLink, KeyRound, Loader2, MoreHorizontal, Rss } from "lucide-react";
 import { toast } from "sonner";
 import type { ResourceHit } from "@openstrm/shared";
 import { Badge } from "@/components/ui/badge";
@@ -46,6 +46,8 @@ interface ResultRowProps {
   /** 这一条的分享正在打开 */
   opening: boolean;
   onShare: (hit: ResourceHit) => void;
+  /** [自定义] 只加入追更（不先转存）：现有内容记为已知，之后新增才自动转存 */
+  onFollow: (hit: ResourceHit) => void;
   /** account 是 undefined：账号列表没读到，交给页面去办（它会转到云下载页） */
   onOffline: (hit: ResourceHit, account: string | undefined) => void;
 }
@@ -106,6 +108,7 @@ export const ResultRow = memo(function ResultRow({
   offlineAccounts,
   opening,
   onShare,
+  onFollow,
   onOffline,
 }: ResultRowProps) {
   // 跟着提取码走：后面几轮给这个分享补上了提取码，要按新的重新查
@@ -133,16 +136,31 @@ export const ResultRow = memo(function ResultRow({
   let primary: React.ReactNode;
   if (isShare) {
     primary = (
-      <Button
-        size="sm"
-        onClick={() => (hit.action ? onShare(hit) : noAccount())}
-        disabled={opening}
-        title={hit.action ? undefined : NO_ACCOUNT[hit.kind]}
-        className={cn(!hit.action && "opacity-60")}
-      >
-        {opening ? <Loader2 className="animate-spin" /> : <Download />}
-        转存
-      </Button>
+      <>
+        <Button
+          size="sm"
+          onClick={() => (hit.action ? onShare(hit) : noAccount())}
+          disabled={opening}
+          title={hit.action ? undefined : NO_ACCOUNT[hit.kind]}
+          className={cn(!hit.action && "opacity-60")}
+        >
+          {opening ? <Loader2 className="animate-spin" /> : <Download />}
+          转存
+        </Button>
+        {hit.action && hit.followed !== "active" && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="border-brand/40 text-brand"
+            onClick={() => onFollow(hit)}
+            disabled={opening}
+            title="只加入追更：现有内容不重复转存，之后新增自动转到所选任务目录并生成 strm"
+          >
+            <Rss />
+            加入追更
+          </Button>
+        )}
+      </>
     );
   } else if (isOffline && offlineAccounts.length > 1 && hit.action) {
     primary = (

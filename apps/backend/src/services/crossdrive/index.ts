@@ -21,6 +21,8 @@ import {
   hubGetJob,
   hubListJobs,
   hubCancelJob,
+  hubPauseJob,
+  hubResumeJob,
   hubRetryJob,
   hubDeleteJob,
   hubCapabilities,
@@ -260,10 +262,45 @@ function startPolling(): void {
 }
 
 /**
+ * [自定义] hub 任务是否「全部成功」：只有 status=completed 且结果里没有部分失败（partial / files_failed / dir_failed）
+ * 才算成功。hub 的文件夹任务有文件失败时仍会回 completed + result_json.status=partial，只看 status 会误判成功，
+ * 进而把夸克源目录整棵删掉（2026-12-29 线上 强风吹拂 #23 事故）。任何失败都不允许动夸克网盘文件。
+ */
+export function crossDriveResultOk(job: Pick<HubJob, "status" | "result_json">): boolean {
+  if (!job || job.status !== "completed") return false;
+  const result = parseResultJson(job.result_json);
+  const resultStatus = String(result.status || "").toLowerCase();
+  const failed = Number(result.files_failed || 0) + Number(result.dir_failed || 0);
+  return resultStatus !== "partial" && resultStatus !== "failed" && failed === 0;
+}
+
+function parseResultJson(raw: unknown): Record<string, unknown> {
+  try {
+    const v = JSON.parse(String(raw || "{}"));
+    return v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
  * [自定义] 只有 hub 任务真正完成后，才按保存的 fid 精确删除夸克原文件。
  * 删除前再 resolvePath 比对一次 id：文件已不在（另一个 strm 已删）就跳过；路径换成了别的文件就拒删。
  */
 async function executeDeleteIntent(intent: DeleteIntent): Promise<{ deleted: number; skipped: number; errors: string[]; detail: string }> {
+  // 二次兜底：执行删源前再向 hub 确认任务确实全部成功；任何失败/部分失败都不碰夸克原文件
+  try {
+    const { job: latest } = await hubGetJob(intent.jobId);
+    if (!crossDriveResultOk(latest)) {
+      const detail = "同步未完成（有文件失败），已跳过删除夸克原文件，夸克网盘文件未做任何改动";
+      finishDeleteIntent(intent.jobId, "failed", detail);
+      return { deleted: 0, skipped: 0, errors: [detail], detail };
+    }
+  } catch (err) {
+    const detail = `无法向跨盘复制服务确认结果，已跳过删除夸克原文件：${err instanceof Error ? err.message : String(err)}`;
+    finishDeleteIntent(intent.jobId, "failed", detail);
+    return { deleted: 0, skipped: 0, errors: [detail], detail };
+  }
   const task = getTask(intent.taskId);
   if (!task) {
     const detail = `同步任务 ${intent.taskId} 不存在，未删除夸克原文件`;
@@ -307,8 +344,11 @@ async function executeDeleteIntent(intent: DeleteIntent): Promise<{ deleted: num
 }
 
 async function processTerminalJob(job: HubJob, meta: { title: string; source: string; target: string }): Promise<void> {
-  const ok = job.status === "completed";
+  const ok = crossDriveResultOk(job);
   const detail = job.status_detail || job.result_json || "";
+  const result = parseResultJson(job.result_json);
+  const failures = Array.isArray(result.failures) ? (result.failures as Array<{ rel_path?: string; message?: string }>) : [];
+  const firstFailure = failures[0] ? `${failures[0].rel_path || ""}：${failures[0].message || ""}` : "";
   const intent = getPendingDeleteIntent(job.id);
   let notifyType: "crossdrive-done" | "crossdrive-failed" = ok ? "crossdrive-done" : "crossdrive-failed";
   let notifyDetail = typeof detail === "string" ? detail.slice(0, 300) : "";
@@ -319,12 +359,20 @@ async function processTerminalJob(job: HubJob, meta: { title: string; source: st
       notifyType = res.errors.length > 0 ? "crossdrive-failed" : "crossdrive-done";
       notifyDetail = res.detail;
     } else {
-      finishDeleteIntent(job.id, "failed", "同步未完成，已跳过删除夸克原文件");
-      notifyDetail = "同步未完成，已跳过删除夸克原文件";
+      // 部分失败 / 失败：夸克原文件一律不动，删源意图标失败并写明原因
+      const failed = Number(result.files_failed || 0) + Number(result.dir_failed || 0);
+      const reason =
+        failed > 0
+          ? `同步部分完成（${failed} 个文件失败），已跳过删除夸克原文件，夸克网盘文件未做任何改动`
+          : "同步未完成，已跳过删除夸克原文件，夸克网盘文件未做任何改动";
+      finishDeleteIntent(job.id, "failed", reason);
+      notifyDetail = firstFailure ? `${reason}；第一个失败：${firstFailure}` : reason;
       notifyType = "crossdrive-failed";
     }
+  } else if (!ok && firstFailure) {
+    notifyDetail = `${typeof detail === "string" ? detail.slice(0, 220) : ""}；失败原因：${firstFailure}`.slice(0, 300);
   }
-  log.info({ jobId: job.id, status: job.status, intent: Boolean(intent), detail: notifyDetail.slice(0, 200) }, "跨盘复制任务结束");
+  log.info({ jobId: job.id, status: job.status, resultStatus: result.status, ok, intent: Boolean(intent), detail: notifyDetail.slice(0, 200) }, "跨盘复制任务结束");
   await notify({
     type: notifyType,
     title: meta.title,
@@ -378,5 +426,5 @@ export async function resumeWatchingActiveJobs(): Promise<void> {
   }
 }
 
-export { hubListJobs, hubCancelJob, hubRetryJob, hubDeleteJob, hubCapabilities, pendingDeleteIntentJobIds };
+export { hubListJobs, hubCancelJob, hubPauseJob, hubResumeJob, hubRetryJob, hubDeleteJob, hubCapabilities, pendingDeleteIntentJobIds };
 export type { HubJob };

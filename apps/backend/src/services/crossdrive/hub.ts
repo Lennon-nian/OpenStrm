@@ -134,6 +134,16 @@ export async function hubCancelJob(id: number): Promise<{ ok: boolean; msg?: str
   return hubRequest<{ ok: boolean; msg?: string }>(`/cross_copy/jobs/${id}/cancel`, { method: "POST" });
 }
 
+/** [自定义] 暂停运行中的任务（hub 保留断点，可从暂停处继续） */
+export async function hubPauseJob(id: number): Promise<{ ok: boolean; msg?: string }> {
+  return hubRequest<{ ok: boolean; msg?: string }>(`/cross_copy/jobs/${id}/pause`, { method: "POST" });
+}
+
+/** [自定义] 继续已暂停的任务，从断点续传 */
+export async function hubResumeJob(id: number): Promise<{ ok: boolean; msg?: string }> {
+  return hubRequest<{ ok: boolean; msg?: string }>(`/cross_copy/jobs/${id}/resume`, { method: "POST" });
+}
+
 export async function hubRetryJob(id: number): Promise<{ ok: boolean; msg?: string }> {
   return hubRequest<{ ok: boolean; msg?: string }>(`/cross_copy/jobs/${id}/retry`, { method: "POST" });
 }
