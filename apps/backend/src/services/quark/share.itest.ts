@@ -9,6 +9,8 @@ import http from "node:http";
 import type { AccountQuark } from "@openstrm/shared";
 import { listAccounts, replaceAccounts } from "../../db/repositories/accounts.js";
 import { resetThrottle } from "../throttle.js";
+import { accountIssueOf } from "../drive/errors.js";
+import { ShareGoneError } from "../drive/types.js";
 import { clearQuarkCaches, QuarkError, setQuarkApiBase } from "./client.js";
 import {
   clearQuarkShareCaches,
@@ -35,6 +37,8 @@ let lastInc: Record<string, unknown> | null = null;
 let stokenGeneration = 1;
 /** /task 前几次回 500，模拟查进度抖动 */
 let flakyTaskPolls = 0;
+/** reshare 这条：分享者重建分享后，旧 stoken 的列目录报 41004「文件不存在」 */
+let reshareRefreshed = false;
 let saved: { fid_list: string[]; fid_token_list: string[]; to_pdir_fid: string; pwd_id: string; stoken: string } | null = null;
 
 const server = http.createServer((req, res) => {
@@ -55,11 +59,18 @@ const server = http.createServer((req, res) => {
       if (body.pwd_id === "locked" && body.passcode !== "abcd") return json(400, { status: 400, code: 41010, message: "passcode error" });
       // 真机（2026-12-21）：发分享的人被封了，换 stoken 时回 HTTP 403 + 41031。是这条分享不能看，不是我们的账号被风控
       if (body.pwd_id === "banned") return json(403, { status: 403, code: 41031, message: "分享者用户封禁链接查看受限" });
+      if (body.pwd_id === "reshare123456789") return json(200, { status: 200, code: 0, data: { stoken: reshareRefreshed ? "stk-reshare-new" : "stk-reshare", title: "The &amp; Show" } });
       return json(200, { status: 200, code: 0, data: { stoken: `stk-${body.pwd_id}${stokenGeneration > 1 ? `-g${stokenGeneration}` : ""}`, title: "The &amp; Show" } });
     }
     if (url.pathname === "/share/sharepage/detail") {
       calls.detail++;
       const pwd = url.searchParams.get("pwd_id") ?? "";
+      // 真机：token 换得出来，列根目录 detail 却报 41004「文件不存在」（分享被删 / 下架 / 过期）
+      if (pwd === "filegone123456") return json(400, { status: 400, code: 41004, message: "文件不存在" });
+      if (pwd === "reshare123456789") {
+        if (url.searchParams.get("stoken") === "stk-reshare") return json(400, { status: 400, code: 41004, message: "文件不存在" });
+        return json(200, { status: 200, code: 0, data: { list: shareTree["0"] ?? [] }, metadata: { _total: (shareTree["0"] ?? []).length } });
+      }
       const expected = `stk-${pwd}${stokenGeneration > 1 ? `-g${stokenGeneration}` : ""}`;
       if (url.searchParams.get("stoken") !== expected) return json(400, { status: 400, code: 41008, message: "stoken invalid" });
       const all = shareTree[url.searchParams.get("pdir_fid") ?? "0"] ?? [];
@@ -289,4 +300,34 @@ test("分享列表有 _total 但这页是满的：照样翻下一页，下一页
   const p2 = await share.list(session, "exact", p1.next);
   assert.equal(p2.entries.length, 0);
   assert.equal(p2.next, undefined);
+});
+
+test("列目录报 41004「文件不存在」（token 还能换出来）：认成分享失效，追更据此停掉", async () => {
+  const { QuarkProvider } = await import("../drive/providers/quark.js");
+  const provider = new QuarkProvider(account);
+  const share = provider.share!;
+  clearQuarkShareCaches();
+  const session = await share.open(share.parseLink("https://pan.quark.cn/s/filegone123456")!);
+  await assert.rejects(share.list(session, "0"), (e: unknown) => e instanceof ShareGoneError && /文件不存在/.test(e.message) && e.code === 41004);
+  assert.equal(accountIssueOf(provider, new QuarkShareError("文件不存在", 41004)), "gone");
+  clearQuarkShareCaches();
+});
+
+test("列目录报 41004 也可能只是缓存了旧 stoken：重换一次能列出来就不误判失效", async () => {
+  const { QuarkProvider } = await import("../drive/providers/quark.js");
+  const provider = new QuarkProvider(account);
+  const share = provider.share!;
+  clearQuarkShareCaches();
+  reshareRefreshed = false;
+  try {
+    const session = await share.open(share.parseLink("https://pan.quark.cn/s/reshare123456789")!);
+    assert.equal(session.token, "stk-reshare");
+    reshareRefreshed = true;
+    const page = await share.list(session, "0");
+    assert.equal(page.entries.length, 2);
+    assert.equal(session.token, "stk-reshare-new", "新 stoken 写回会话");
+  } finally {
+    reshareRefreshed = false;
+    clearQuarkShareCaches();
+  }
 });

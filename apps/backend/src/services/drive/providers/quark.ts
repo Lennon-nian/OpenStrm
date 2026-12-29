@@ -148,14 +148,15 @@ class QuarkShare implements ShareProvider {
 
   /**
    * 拿会话里的 stoken 调接口；stoken 失效（41008，分享者刷新过分享或缓存的那份过期了）就丢掉缓存、重新换一个再试一次，
-   * 新的写回会话，后面的调用直接用
+   * 新的写回会话，后面的调用直接用。41004「文件不存在」也可能是缓存了上一代分享的 stoken，重换一次再判，
+   * 真被删 / 下架的话新 stoken 照样报，交给上层当分享失效停掉。
    */
   private async withStoken<T>(s: ShareSession, fn: (stoken: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
     try {
       return await fn(this.stoken(s));
     } catch (err) {
       const code = err instanceof QuarkError || err instanceof QuarkShareError ? err.code : undefined;
-      if (code !== 41008) throw err;
+      if (code !== 41008 && code !== 41004) throw err;
       forgetQuarkShareToken(this.account, s.ref.code, s.ref.password);
       const { stoken } = await quarkShareToken(this.account, s.ref.code, s.ref.password, signal);
       s.token = stoken;

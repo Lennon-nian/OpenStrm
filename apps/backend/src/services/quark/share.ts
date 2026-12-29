@@ -24,9 +24,11 @@ const PAGE_SIZE = 50;
  * 真机见过的：41006 分享不存在；41012 分享者取消了分享（HTTP 404，原话「好友已取消了分享」——「取消」在「分享」前面）；
  * 41031 发分享的人被封了（HTTP 403，原话「分享者用户封禁链接查看受限」，2026-12-21）。41031 一定要在这里认成分享的事：
  * 漏了它就是带 403 的 QuarkError，provider 会按 403 认成我们的账号被风控——账号状态标红、发告警，订阅那一轮也停了
+ * 41004「文件不存在」：token 接口还能换出 stoken，但列目录 detail 报它（分享被删 / 违规下架 / 过期），
+ * 追更必须认成分享失效，否则会一直当普通错误反复退避重试；41010 违规、41011 分享地址已失效也是同一类。
  */
-const SHARE_GONE_CODES = new Set([41006, 41007, 41008, 41012, 41031]);
-const SHARE_GONE_MESSAGE = /share not exist|stoken|passcode|提取码|分享.*(取消|失效|不存在|过期|删除)|(取消|删除)了?分享|已失效|not found|分享者.*封禁|链接查看受限/i;
+const SHARE_GONE_CODES = new Set([41004, 41006, 41007, 41008, 41010, 41011, 41012, 41031]);
+const SHARE_GONE_MESSAGE = /share not exist|stoken|passcode|提取码|分享.*(取消|失效|不存在|过期|删除)|(取消|删除)了?分享|已失效|not found|分享者.*封禁|链接查看受限|文件(已)?不存在|文件已删除|已过期|违规|封禁/i;
 
 export class QuarkShareError extends Error {
   constructor(
