@@ -240,6 +240,8 @@ test("季目录 / 花絮目录", () => {
   assert.equal(seasonDirNumber("Extras"), null);
   assert.equal(isExtrasDirName("Featurettes"), true);
   assert.equal(isExtrasDirName("花絮"), true);
+  assert.equal(isExtrasDirName("特典映像"), true);
+  assert.equal(isExtrasDirName("PV"), true);
   assert.equal(isExtrasDirName("Season 1"), false);
 });
 
