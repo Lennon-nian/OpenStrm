@@ -1,4 +1,8 @@
 
+// 第一条 import：在别的模块碰 axios 之前把环境变量里的代理装好（lib/outbound-proxy.ts）
+import { outboundProxy } from "./lib/outbound-proxy.boot.js";
+// 域名解析出几个地址时，每个地址多等一会儿再换下一个（lib/connect-attempt.ts）：Node 默认只等 250 毫秒
+import "./lib/connect-attempt.boot.js";
 import fs from "node:fs";
 import path from "node:path";
 import Fastify from "fastify";
@@ -15,6 +19,9 @@ import staticSitePlugin from "./plugins/static-site.js";
 process.on("unhandledRejection", (err) => {
   logger.error({ err }, "unhandledRejection");
 });
+
+// 环境变量里设了代理的：说一声走的是哪个；设了却用不上的（socks、Node 太老）当告警
+if (outboundProxy.message) logger[outboundProxy.enabled ? "info" : "warn"](outboundProxy.message);
 
 // Apply DB migrations and seed from JSON on first run (before any plugin reads config)
 await initDb();

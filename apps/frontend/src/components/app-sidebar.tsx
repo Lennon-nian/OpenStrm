@@ -28,6 +28,9 @@ import { NAV_GROUPS, isNavActive } from "@/lib/nav";
 // 构建时由 next.config.ts 注入（APP_VERSION 或 package.json 的版本）
 const appVersion = process.env.NEXT_PUBLIC_APP_VERSION ?? "";
 const REPO_URL = "https://github.com/indown/OpenStrm";
+// 侧栏底下那一行只有两百像素出头。正式版的版本号（2.34.0）和「帮助」「GitHub」两个词刚好摆得下；
+// rc 的版本号（2.34.0-rc.1）一长，一行放不下，字会被挤成两行。版本号长的时候 GitHub 只留图标
+const FOOTER_ROOMY = appVersion.length <= 6;
 
 export function AppSidebar() {
   const pathname = usePathname();
@@ -45,7 +48,8 @@ export function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
   return (
-    <Sidebar collapsible="icon">
+    // floating：侧栏是离窗口边 8px 浮着的一块玻璃（ui/sidebar.tsx），不是贴边的一条
+    <Sidebar collapsible="icon" variant="floating">
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
@@ -74,7 +78,8 @@ export function AppSidebar() {
                       asChild
                       tooltip={item.title}
                       isActive={isNavActive(item, pathname)}
-                      className="data-[active=true]:bg-brand/10 data-[active=true]:text-brand data-[active=true]:hover:bg-brand/15 data-[active=true]:hover:text-brand"
+                      // 选中项：中性的半透明底，只有图标上品牌色。玻璃上颜色要省着用，一整行品牌色会把它染花
+                      className="data-[active=true]:bg-(--glass-active) data-[active=true]:[&>svg]:text-brand"
                     >
                       <Link href={item.url} onClick={closeOnMobile}>
                         <item.icon />
@@ -106,13 +111,20 @@ export function AppSidebar() {
       <SidebarFooter>
         <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
           <span className="flex items-center gap-3 group-data-[collapsible=icon]:flex-col">
-            <Link href="/docs" onClick={closeOnMobile} className="inline-flex items-center gap-1.5 hover:text-foreground" title="帮助">
+            <Link href="/docs" onClick={closeOnMobile} className="inline-flex items-center gap-1.5 whitespace-nowrap hover:text-foreground" title="帮助">
               <BookOpen className="size-4" />
               <span className="group-data-[collapsible=icon]:hidden">帮助</span>
             </Link>
-            <a href={REPO_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 hover:text-foreground" title="GitHub">
+            <a
+              href={REPO_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap hover:text-foreground"
+              title="GitHub"
+              aria-label="GitHub"
+            >
               <Github className="size-4" />
-              <span className="group-data-[collapsible=icon]:hidden">GitHub</span>
+              {FOOTER_ROOMY && <span className="group-data-[collapsible=icon]:hidden">GitHub</span>}
             </a>
           </span>
           {appVersion &&
@@ -122,13 +134,13 @@ export function AppSidebar() {
                 href="/settings#update"
                 onClick={closeOnMobile}
                 title={`有新版本 v${update.latest}`}
-                className="flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-xs tabular-nums hover:bg-accent group-data-[collapsible=icon]:hidden"
+                className="flex shrink-0 items-center gap-1 rounded-full bg-accent px-2 py-0.5 font-mono text-xs whitespace-nowrap tabular-nums hover:bg-(--glass-active) group-data-[collapsible=icon]:hidden"
               >
                 v{appVersion}
                 <span role="img" className="size-1.5 rounded-full bg-brand" aria-label="有新版本" />
               </Link>
             ) : (
-              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs tabular-nums group-data-[collapsible=icon]:hidden">v{appVersion}</span>
+              <span className="shrink-0 rounded-full bg-accent px-2 py-0.5 font-mono text-xs whitespace-nowrap tabular-nums group-data-[collapsible=icon]:hidden">v{appVersion}</span>
             ))}
         </div>
       </SidebarFooter>
